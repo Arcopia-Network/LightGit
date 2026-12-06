@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import QRCode from 'qrcode';
@@ -15,6 +16,7 @@ import { currentUser, requireScope, requireUser } from '../../plugins/auth.js';
 import { serializeToken, serializeUserPrivate, serializeUserPublic } from '../../serializers.js';
 import { findOwner, pageArgs, sendPage } from '../util.js';
 import { identiconSvg } from '../../lib/identicon.js';
+import { deleteAvatar, findAvatarFile, uploadAvatarFromRequest } from '../../services/avatars.js';
 
 export const userRoutes: FastifyPluginAsyncZod = async (app) => {
   const { ctx } = app;
@@ -39,6 +41,45 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         targetType: 'user',
         targetId: user.id,
         detail: { fields: Object.keys(req.body) },
+      });
+      return serializeUserPrivate(updated);
+    },
+  );
+
+  app.post(
+    '/user/avatar',
+    {
+      schema: { tags: ['user'], summary: 'Upload your avatar', consumes: ['multipart/form-data'] },
+      preHandler: [requireUser, requireScope('user:write')],
+    },
+    async (req) => {
+      const user = currentUser(req);
+      const { user: updated, format } = await uploadAvatarFromRequest(ctx, req, user);
+      await ctx.services.audit.fromRequest(req, {
+        action: AUDIT_ACTIONS.userAvatarUpdate,
+        targetType: 'user',
+        targetId: user.id,
+        targetName: user.username,
+        detail: { format: format.ext },
+      });
+      return serializeUserPrivate(updated);
+    },
+  );
+
+  app.delete(
+    '/user/avatar',
+    {
+      schema: { tags: ['user'], summary: 'Delete your custom avatar' },
+      preHandler: [requireUser, requireScope('user:write')],
+    },
+    async (req) => {
+      const user = currentUser(req);
+      const updated = await deleteAvatar(ctx, user);
+      await ctx.services.audit.fromRequest(req, {
+        action: AUDIT_ACTIONS.userAvatarDelete,
+        targetType: 'user',
+        targetId: user.id,
+        targetName: user.username,
       });
       return serializeUserPrivate(updated);
     },
@@ -365,8 +406,23 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
     '/avatars/:username',
     { schema: { tags: ['users'], hide: true, params: z.object({ username: z.string() }) } },
     async (req, reply) => {
+      const owner = await ctx.prisma.user.findUnique({
+        where: { usernameLower: req.params.username.toLowerCase() },
+        select: { id: true, deletedAt: true },
+      });
+      if (owner && !owner.deletedAt) {
+        const custom = await findAvatarFile(ctx.paths.avatars, owner.id);
+        if (custom) {
+          void reply
+            .header('Content-Type', custom.contentType)
+            .header('X-Content-Type-Options', 'nosniff')
+            .header('Cache-Control', 'public, max-age=86400');
+          return reply.send(createReadStream(custom.filePath));
+        }
+      }
       void reply
         .header('Content-Type', 'image/svg+xml')
+        .header('X-Content-Type-Options', 'nosniff')
         .header('Cache-Control', 'public, max-age=86400');
       return identiconSvg(req.params.username.toLowerCase());
     },

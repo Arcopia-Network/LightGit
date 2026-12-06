@@ -37,6 +37,7 @@ export interface UserPublic extends UserBrief {
 export interface UserPrivate extends UserPublic {
   email: string | null;
   emailVerified: boolean;
+  emailNotifications: boolean;
   twoFactorEnabled: boolean;
   isActive: boolean;
   isRestricted: boolean;

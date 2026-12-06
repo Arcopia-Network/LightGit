@@ -41,6 +41,18 @@ export interface AppContext {
   services: Services;
 }
 
+export interface MailerSettings {
+  enabled: boolean;
+  host: string;
+  port: number;
+  secure: boolean;
+  username: string;
+  password: string;
+  fromName: string;
+  fromAddress: string;
+  timeoutMs: number;
+}
+
 export interface RuntimeSettings {
   appName: string;
   allowRegistration: boolean;
@@ -48,6 +60,7 @@ export interface RuntimeSettings {
   disableOrgCreation: boolean;
   maintenanceMode: boolean;
   siteNotice: string;
+  mailer: MailerSettings;
 }
 
 export type Services = ServiceRegistry;

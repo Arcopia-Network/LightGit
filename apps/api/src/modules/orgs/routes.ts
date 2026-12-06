@@ -14,6 +14,7 @@ import {
 } from '@lightgit/shared';
 import { currentUser, requireScope, requireUser } from '../../plugins/auth.js';
 import { serializeUserBrief, serializeUserPublic } from '../../serializers.js';
+import { deleteAvatar, uploadAvatarFromRequest } from '../../services/avatars.js';
 import { findOrg, findOwner, pageArgs, sendPage } from '../util.js';
 import type { Team, TeamUnit } from '@lightgit/db';
 
@@ -162,6 +163,47 @@ export const orgRoutes: FastifyPluginAsyncZod = async (app) => {
       const org = await findOrg(ctx, req.params.org);
       await perms.requireOrgRole(req.auth, org.id, 'admin');
       const updated = await ctx.prisma.user.update({ where: { id: org.id }, data: req.body });
+      return serializeUserPublic(updated);
+    },
+  );
+
+  app.post(
+    '/orgs/:org/avatar',
+    {
+      schema: { tags: ['orgs'], summary: 'Upload organization avatar', params: orgParams, consumes: ['multipart/form-data'] },
+      preHandler: requireUser,
+    },
+    async (req) => {
+      const org = await findOrg(ctx, req.params.org);
+      await perms.requireOrgRole(req.auth, org.id, 'owner');
+      const { user: updated, format } = await uploadAvatarFromRequest(ctx, req, org);
+      await ctx.services.audit.fromRequest(req, {
+        action: AUDIT_ACTIONS.orgAvatarUpdate,
+        targetType: 'org',
+        targetId: org.id,
+        targetName: org.username,
+        detail: { format: format.ext },
+      });
+      return serializeUserPublic(updated);
+    },
+  );
+
+  app.delete(
+    '/orgs/:org/avatar',
+    {
+      schema: { tags: ['orgs'], summary: 'Delete organization avatar', params: orgParams },
+      preHandler: requireUser,
+    },
+    async (req) => {
+      const org = await findOrg(ctx, req.params.org);
+      await perms.requireOrgRole(req.auth, org.id, 'owner');
+      const updated = await deleteAvatar(ctx, org);
+      await ctx.services.audit.fromRequest(req, {
+        action: AUDIT_ACTIONS.orgAvatarDelete,
+        targetType: 'org',
+        targetId: org.id,
+        targetName: org.username,
+      });
       return serializeUserPublic(updated);
     },
   );

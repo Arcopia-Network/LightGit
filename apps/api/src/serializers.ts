@@ -35,6 +35,7 @@ export function serializeUserPrivate(user: User) {
     ...serializeUserPublic(user),
     email: user.email,
     emailVerified: user.emailVerified,
+    emailNotifications: user.emailNotifications,
     twoFactorEnabled: user.twoFactorEnabled,
     isActive: user.isActive,
     isRestricted: user.isRestricted,

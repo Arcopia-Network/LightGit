@@ -1,6 +1,6 @@
 'use client';
 
-import { Button, Chip, Form, Input, Label, TextField, toast } from '@heroui/react';
+import { Button, Chip, Form, Input, Label, Switch, TextField, toast } from '@heroui/react';
 import { useTranslations } from 'next-intl';
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
@@ -13,13 +13,23 @@ interface Data {
   twoFactor?: { enabled: boolean; activatedAt: string | null; recoveryCodesRemaining: number; enforced: boolean };
 }
 
-/** Account (emails) and security (password, two-factor) settings */
-export function SecuritySection({ data, mode }: { data: Data; mode: 'account' | 'security' }) {
+/** Account (emails, notification preferences) and security (password, two-factor) settings */
+export function SecuritySection({
+  data,
+  mode,
+  emailNotifications = true,
+}: {
+  data: Data;
+  mode: 'account' | 'security';
+  emailNotifications?: boolean;
+}) {
   const t = useTranslations('settings');
   const tc = useTranslations('common');
   const router = useRouter();
   const [emails, setEmails] = useState(data.emails ?? []);
   const [newEmail, setNewEmail] = useState('');
+  const [emailNotifs, setEmailNotifs] = useState(emailNotifications);
+  const [savingNotifs, setSavingNotifs] = useState(false);
 
   if (mode === 'account') {
     const add = async () => {
@@ -33,67 +43,102 @@ export function SecuritySection({ data, mode }: { data: Data; mode: 'account' | 
         toast.danger(errorMessage(err));
       }
     };
+    const toggleEmailNotifs = async (next: boolean) => {
+      const prev = emailNotifs;
+      setEmailNotifs(next);
+      setSavingNotifs(true);
+      try {
+        await api.patch('/user', { emailNotifications: next });
+        toast.success(tc('saved'));
+        router.refresh();
+      } catch (err) {
+        setEmailNotifs(prev);
+        toast.danger(errorMessage(err));
+      } finally {
+        setSavingNotifs(false);
+      }
+    };
     return (
-      <Section title={t('emails')}>
-        <ul className="divide-y divide-separator rounded-xl border border-separator" data-testid="email-rows">
-          {emails.map((e) => (
-            <li key={e.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
-              <span className="min-w-0 flex-1 truncate font-mono text-sm">{e.email}</span>
-              {e.isPrimary ? <Chip size="sm" variant="soft">{t('primary')}</Chip> : null}
-              <Chip size="sm" variant="soft" color={e.isVerified ? 'success' : 'warning'}>
-                {e.isVerified ? t('verified') : t('unverified')}
-              </Chip>
-              {!e.isPrimary ? (
-                <>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onPress={async () => {
-                      try {
-                        await api.post(`/user/emails/${e.id}/primary`);
-                        router.refresh();
-                      } catch (err) {
-                        toast.danger(errorMessage(err));
+      <div className="flex flex-col gap-6">
+        <Section title={t('emails')}>
+          <ul className="divide-y divide-separator rounded-xl border border-separator" data-testid="email-rows">
+            {emails.map((e) => (
+              <li key={e.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                <span className="min-w-0 flex-1 truncate font-mono text-sm">{e.email}</span>
+                {e.isPrimary ? <Chip size="sm" variant="soft">{t('primary')}</Chip> : null}
+                <Chip size="sm" variant="soft" color={e.isVerified ? 'success' : 'warning'}>
+                  {e.isVerified ? t('verified') : t('unverified')}
+                </Chip>
+                {!e.isPrimary ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onPress={async () => {
+                        try {
+                          await api.post(`/user/emails/${e.id}/primary`);
+                          router.refresh();
+                        } catch (err) {
+                          toast.danger(errorMessage(err));
+                        }
+                      }}
+                    >
+                      {t('makePrimary')}
+                    </Button>
+                    <Confirm
+                      trigger={
+                        <Button size="sm" variant="ghost" aria-label={tc('delete')} data-testid="delete-email">
+                          {tc('delete')}
+                        </Button>
                       }
-                    }}
-                  >
-                    {t('makePrimary')}
-                  </Button>
-                  <Confirm
-                    trigger={
-                      <Button size="sm" variant="ghost" aria-label={tc('delete')} data-testid="delete-email">
-                        {tc('delete')}
-                      </Button>
-                    }
-                    title={`${tc('delete')} ${e.email}?`}
-                    confirmLabel={tc('delete')}
-                    onConfirm={async () => {
-                      await api.del(`/user/emails/${e.id}`);
-                      setEmails(emails.filter((x) => x.id !== e.id));
-                      router.refresh();
-                    }}
-                  />
-                </>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-        <div className="mt-4 flex flex-wrap items-end gap-2">
-          <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium">{t('addEmail')}</span>
-            <input
-              type="email"
-              value={newEmail}
-              onChange={(ev) => setNewEmail(ev.target.value)}
-              className="h-9 w-64 rounded-xl border border-separator bg-surface px-3 text-sm outline-none focus:border-accent"
-              data-testid="new-email"
-            />
-          </label>
-          <Button isDisabled={!newEmail} onPress={() => void add()} data-testid="add-email">
-            {t('addEmail')}
-          </Button>
-        </div>
-      </Section>
+                      title={`${tc('delete')} ${e.email}?`}
+                      confirmLabel={tc('delete')}
+                      onConfirm={async () => {
+                        await api.del(`/user/emails/${e.id}`);
+                        setEmails(emails.filter((x) => x.id !== e.id));
+                        router.refresh();
+                      }}
+                    />
+                  </>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-4 flex flex-wrap items-end gap-2">
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="font-medium">{t('addEmail')}</span>
+              <input
+                type="email"
+                value={newEmail}
+                onChange={(ev) => setNewEmail(ev.target.value)}
+                className="h-9 w-64 rounded-xl border border-separator bg-surface px-3 text-sm outline-none focus:border-accent"
+                data-testid="new-email"
+              />
+            </label>
+            <Button isDisabled={!newEmail} onPress={() => void add()} data-testid="add-email">
+              {t('addEmail')}
+            </Button>
+          </div>
+        </Section>
+        <Section title={t('emailNotificationsTitle')}>
+          <div className="flex flex-col gap-2">
+            <Switch
+              isSelected={emailNotifs}
+              isDisabled={savingNotifs}
+              onChange={(v) => void toggleEmailNotifs(v)}
+              data-testid="email-notifications-switch"
+            >
+              <Switch.Content>
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                {t('emailNotifications')}
+              </Switch.Content>
+            </Switch>
+            <p className="text-xs text-muted">{t('emailNotificationsHelp')}</p>
+          </div>
+        </Section>
+      </div>
     );
   }
 

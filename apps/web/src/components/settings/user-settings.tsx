@@ -10,6 +10,7 @@ import { api, errorMessage } from '@/lib/api';
 import { LOCALES, LOCALE_COOKIE, LOCALE_NAMES, type AppLocale } from '@/i18n/config';
 import type { Me, Meta, Profile } from '@/lib/types';
 import { Section } from './section';
+import { AvatarManager } from './avatar-manager';
 import { SecuritySection } from './user-security';
 import { KeysSection } from './user-keys';
 
@@ -55,7 +56,7 @@ export function SettingsTabs({ me, meta, section, data }: { me: Me; meta: Meta; 
       <div className="min-w-0">
         {section === 'profile' ? <ProfileSection user={user} /> : null}
         {section === 'appearance' ? <AppearanceSection meta={meta} /> : null}
-        {section === 'account' ? <SecuritySection data={data} mode="account" /> : null}
+        {section === 'account' ? <SecuritySection data={data} mode="account" emailNotifications={me.user.emailNotifications} /> : null}
         {section === 'security' ? <SecuritySection data={data} mode="security" /> : null}
         {section === 'ssh' || section === 'gpg' || section === 'tokens' || section === 'sessions' ? <KeysSection section={section} data={data} scopes={meta.tokenScopes} /> : null}
       </div>
@@ -91,57 +92,60 @@ function ProfileSection({ user }: { user: Profile }) {
     }
   };
   return (
-    <Form onSubmit={save} className="flex flex-col gap-4">
-      <Section title={t('publicProfile')}>
-        <div className="flex flex-col gap-4">
-          <TextField name="fullName" defaultValue={user.fullName}>
-            <Label>{tc('name')}</Label>
-            <Input data-testid="profile-fullname" />
-          </TextField>
-          <TextField name="bio" defaultValue={user.bio}>
-            <Label>{t('bio')}</Label>
-            <TextArea rows={3} data-testid="profile-bio-input" />
-          </TextField>
-          <TextField name="website" defaultValue={user.website}>
-            <Label>{t('website')}</Label>
-            <Input type="url" />
-          </TextField>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <TextField name="location" defaultValue={user.location}>
-              <Label>{t('location')}</Label>
-              <Input />
+    <div className="flex flex-col gap-6">
+      <AvatarManager target={user} uploadUrl="/user/avatar" deleteUrl="/user/avatar" title={t('avatar')} />
+      <Form onSubmit={save} className="flex flex-col gap-4">
+        <Section title={t('publicProfile')}>
+          <div className="flex flex-col gap-4">
+            <TextField name="fullName" defaultValue={user.fullName}>
+              <Label>{tc('name')}</Label>
+              <Input data-testid="profile-fullname" />
             </TextField>
-            <TextField name="company" defaultValue={user.company}>
-              <Label>{t('company')}</Label>
-              <Input />
+            <TextField name="bio" defaultValue={user.bio}>
+              <Label>{t('bio')}</Label>
+              <TextArea rows={3} data-testid="profile-bio-input" />
             </TextField>
+            <TextField name="website" defaultValue={user.website}>
+              <Label>{t('website')}</Label>
+              <Input type="url" />
+            </TextField>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <TextField name="location" defaultValue={user.location}>
+                <Label>{t('location')}</Label>
+                <Input />
+              </TextField>
+              <TextField name="company" defaultValue={user.company}>
+                <Label>{t('company')}</Label>
+                <Input />
+              </TextField>
+            </div>
+            <Select name="visibility" defaultValue={user.visibility} className="w-full sm:w-80">
+              <Label>{t('profileVisibility')}</Label>
+              <Select.Trigger>
+                <Select.Value />
+                <Select.Indicator />
+              </Select.Trigger>
+              <Select.Popover>
+                <ListBox>
+                  <ListBox.Item id="public" textValue={t('visibilityPublic')}>
+                    {t('visibilityPublic')}
+                  </ListBox.Item>
+                  <ListBox.Item id="limited" textValue={t('visibilityLimited')}>
+                    {t('visibilityLimited')}
+                  </ListBox.Item>
+                  <ListBox.Item id="private" textValue={t('visibilityPrivate')}>
+                    {t('visibilityPrivate')}
+                  </ListBox.Item>
+                </ListBox>
+              </Select.Popover>
+            </Select>
           </div>
-          <Select name="visibility" defaultValue={user.visibility} className="w-full sm:w-80">
-            <Label>{t('profileVisibility')}</Label>
-            <Select.Trigger>
-              <Select.Value />
-              <Select.Indicator />
-            </Select.Trigger>
-            <Select.Popover>
-              <ListBox>
-                <ListBox.Item id="public" textValue={t('visibilityPublic')}>
-                  {t('visibilityPublic')}
-                </ListBox.Item>
-                <ListBox.Item id="limited" textValue={t('visibilityLimited')}>
-                  {t('visibilityLimited')}
-                </ListBox.Item>
-                <ListBox.Item id="private" textValue={t('visibilityPrivate')}>
-                  {t('visibilityPrivate')}
-                </ListBox.Item>
-              </ListBox>
-            </Select.Popover>
-          </Select>
-        </div>
-      </Section>
-      <Button type="submit" className="self-start" isPending={pending} data-testid="save-profile">
-        {t('updateProfile')}
-      </Button>
-    </Form>
+        </Section>
+        <Button type="submit" className="self-start" isPending={pending} data-testid="save-profile">
+          {t('updateProfile')}
+        </Button>
+      </Form>
+    </div>
   );
 }
 

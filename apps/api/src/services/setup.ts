@@ -309,12 +309,17 @@ export class SetupService {
         skipDomainCheck: true,
       });
 
-      await saveSettings(this.ctx.prisma, this.ctx.settings, {
-        appName: input.site.appName,
-        allowRegistration: input.site.allowRegistration,
-        requireEmailVerification: input.site.requireEmailVerification,
-        disableOrgCreation: input.site.disableOrgCreation,
-      });
+      await saveSettings(
+        this.ctx.prisma,
+        this.ctx.settings,
+        {
+          appName: input.site.appName,
+          allowRegistration: input.site.allowRegistration,
+          requireEmailVerification: input.site.requireEmailVerification,
+          disableOrgCreation: input.site.disableOrgCreation,
+        },
+        this.ctx.secrets,
+      );
 
       await this.markCompleted(admin.id, admin.username);
       await this.ctx.services.audit.log({

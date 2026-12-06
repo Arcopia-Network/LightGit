@@ -66,7 +66,40 @@ export class NotificationService {
         })
       : await this.ctx.prisma.notification.create({ data: { userId, ...data, issueId: data.issueId ?? null, actionRunId: data.actionRunId ?? null } });
     void this.signal(userId);
+    if (this.ctx.services.mailer?.isEnabled) {
+      void this.dispatchEmail(userId, data).catch((err) => {
+        this.logger.error({ err, userId }, 'failed to dispatch notification email');
+      });
+    }
     return n;
+  }
+
+  private async dispatchEmail(
+    userId: string,
+    data: { repoId: string; kind: NotificationKind | string; title: string; url: string; actorId: string | null },
+  ): Promise<void> {
+    const user = await this.ctx.prisma.user.findUnique({
+      where: { id: userId },
+      select: { email: true, emailVerified: true, emailNotifications: true, username: true, fullName: true, isActive: true, deletedAt: true },
+    });
+    if (!user || !user.isActive || user.deletedAt || !user.email || !user.emailVerified || !user.emailNotifications) {
+      return;
+    }
+    const [repo, actor] = await Promise.all([
+      this.ctx.prisma.repository.findUnique({ where: { id: data.repoId }, select: { ownerName: true, name: true } }),
+      data.actorId
+        ? this.ctx.prisma.user.findUnique({ where: { id: data.actorId }, select: { username: true } })
+        : Promise.resolve(null),
+    ]);
+    await this.ctx.services.mailer.sendNotificationEmail({
+      to: user.email,
+      recipientName: user.fullName || user.username,
+      kind: data.kind,
+      title: data.title,
+      url: data.url,
+      ...(repo ? { repoFullName: `${repo.ownerName}/${repo.name}` } : {}),
+      ...(actor ? { actorName: actor.username } : {}),
+    });
   }
 
   /** Direct notification (mention, assignment, review request) */

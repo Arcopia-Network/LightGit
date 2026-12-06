@@ -63,8 +63,9 @@ model User {
   isAdmin       Boolean @default(false)
   isActive      Boolean @default(true)
   isRestricted  Boolean @default(false) // Restricted user: can only access explicitly granted repositories
-  emailVerified Boolean @default(false)
-  visibility    String  @default("public") // public | limited | private
+  emailVerified      Boolean @default(false)
+  emailNotifications Boolean @default(true)
+  visibility         String  @default("public") // public | limited | private
 
   // Organization-only
   orgDefaultRepoPerm String @default("read") // Default permission of org members on org repositories

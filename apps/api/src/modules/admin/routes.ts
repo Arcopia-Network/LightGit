@@ -6,12 +6,13 @@ import {
   AUDIT_ACTIONS,
   adminSettingsSchema,
   adminUpdateUserSchema,
+  isValidEmail,
   nameSchema,
   paginationSchema,
 } from '@lightgit/shared';
 import { requireAdmin } from '../../plugins/auth.js';
 import { serializeUserPrivate } from '../../serializers.js';
-import { saveSettings } from '../../services/settings.js';
+import { sanitizeSettingsForApi, saveSettings } from '../../services/settings.js';
 import { hashPassword } from '../../lib/crypto.js';
 import { findOwner, pageArgs, sendPage } from '../util.js';
 import { dirSize } from '../../lib/fs.js';
@@ -51,7 +52,7 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
         memory: { rss: mem.rss, heapUsed: mem.heapUsed, heapTotal: mem.heapTotal, systemTotal: os.totalmem(), systemFree: os.freemem() },
         database: ctx.db?.type ?? null,
       },
-      settings: ctx.settings,
+      settings: sanitizeSettingsForApi(ctx.settings),
     };
   });
 
@@ -223,17 +224,57 @@ export const adminRoutes: FastifyPluginAsyncZod = async (app) => {
 
   /* ------------------------------ Settings ------------------------------ */
 
-  app.get('/settings', { schema: { tags: ['admin'] } }, async () => ctx.settings);
+  app.get('/settings', { schema: { tags: ['admin'] } }, async () => sanitizeSettingsForApi(ctx.settings));
 
   app.patch('/settings', { schema: { tags: ['admin'], body: adminSettingsSchema } }, async (req) => {
-    const updated = await saveSettings(ctx.prisma, ctx.settings, req.body);
+    if (req.body.mailer) {
+      const nextEnabled = req.body.mailer.enabled ?? ctx.settings.mailer.enabled;
+      const nextHost = (req.body.mailer.host ?? ctx.settings.mailer.host).trim();
+      const nextFromAddress = (req.body.mailer.fromAddress ?? ctx.settings.mailer.fromAddress).trim();
+      if (nextEnabled && !nextHost) {
+        throw AppError.unprocessable('SMTP host is required when mailer is enabled');
+      }
+      if (nextEnabled && !isValidEmail(nextFromAddress)) {
+        throw AppError.unprocessable('A valid sender email address is required when mailer is enabled');
+      }
+    }
+    const updated = await saveSettings(ctx.prisma, ctx.settings, req.body, ctx.secrets);
+    const auditDetail = req.body.mailer?.password !== undefined
+      ? { ...req.body, mailer: { ...req.body.mailer, password: '[REDACTED]' } }
+      : req.body;
     await ctx.services.audit.fromRequest(req, {
       action: AUDIT_ACTIONS.adminSettingsUpdate,
       targetType: 'system',
-      detail: req.body,
+      detail: auditDetail,
     });
-    return updated;
+    return sanitizeSettingsForApi(updated);
   });
+
+  app.post(
+    '/mailer/test',
+    {
+      schema: {
+        tags: ['admin'],
+        summary: 'Send a test email using the current SMTP configuration',
+        body: z.object({ to: z.string().email() }),
+      },
+    },
+    async (req) => {
+      if (!ctx.services.mailer.isEnabled) {
+        throw AppError.unprocessable('Mailer is disabled or SMTP host is not configured');
+      }
+      const res = await ctx.services.mailer.sendTestEmail(req.body.to);
+      if (!res.ok) {
+        throw AppError.unprocessable(res.error ?? 'Failed to send test email');
+      }
+      await ctx.services.audit.fromRequest(req, {
+        action: AUDIT_ACTIONS.adminSettingsUpdate,
+        targetType: 'system',
+        detail: { action: 'mailer_test', to: req.body.to },
+      });
+      return { ok: true };
+    },
+  );
 
   /* ------------------------------ Users ------------------------------ */
 

@@ -25,6 +25,7 @@ import { ContributionService } from './services/contributions.js';
 import { IssueService } from './services/issues.js';
 import { PullService } from './services/pulls.js';
 import { NotificationService } from './services/notifications.js';
+import { MailerService } from './services/mailer.js';
 import { BoardService } from './services/boards.js';
 import { WikiService } from './services/wiki.js';
 import { WebhookService } from './services/webhooks.js';
@@ -59,7 +60,7 @@ export async function attachDatabase(ctx: AppContext, db: ResolvedDatabase, opts
   ctx.db = db;
   await previous.$disconnect().catch(() => undefined);
 
-  ctx.settings = await loadSettings(prisma, ctx.config);
+  ctx.settings = await loadSettings(prisma, ctx.config, ctx.secrets);
   log.info({ type: db.type, url: db.displayUrl }, `connected to ${db.type}`);
 }
 
@@ -133,6 +134,7 @@ export async function createContext(
   ctx.services.issues = new IssueService(ctx);
   ctx.services.pulls = new PullService(ctx);
   ctx.services.notifications = new NotificationService(ctx);
+  ctx.services.mailer = new MailerService(ctx);
   ctx.services.boards = new BoardService(ctx);
   ctx.services.wiki = new WikiService(ctx);
   ctx.services.webhooks = new WebhookService(ctx);

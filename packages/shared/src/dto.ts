@@ -108,6 +108,7 @@ export const userPublicSchema = z.object({
 export const userPrivateSchema = userPublicSchema.extend({
   email: z.string().nullable(),
   emailVerified: z.boolean(),
+  emailNotifications: z.boolean(),
   twoFactorEnabled: z.boolean(),
   isActive: z.boolean(),
   isRestricted: z.boolean(),
@@ -121,6 +122,7 @@ export const updateProfileSchema = z.object({
   location: z.string().max(100).optional(),
   company: z.string().max(100).optional(),
   visibility: z.enum(VISIBILITIES).optional(),
+  emailNotifications: z.boolean().optional(),
 });
 
 /* ------------------------- Tokens & Keys ------------------------ */
@@ -517,12 +519,26 @@ export const adminUpdateUserSchema = z.object({
   email: z.string().email().optional(),
 });
 
+export const mailerSettingsSchema = z.object({
+  enabled: z.boolean().optional(),
+  host: z.string().max(255).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  secure: z.boolean().optional(),
+  username: z.string().max(255).optional(),
+  password: z.string().max(500).optional(),
+  clearPassword: z.boolean().optional(),
+  fromName: z.string().max(100).optional(),
+  fromAddress: z.string().max(255).optional(),
+  timeoutMs: z.number().int().min(1000).max(120_000).optional(),
+});
+
 export const adminSettingsSchema = z.object({
   allowRegistration: z.boolean().optional(),
   requireEmailVerification: z.boolean().optional(),
   disableOrgCreation: z.boolean().optional(),
   maintenanceMode: z.boolean().optional(),
   siteNotice: z.string().max(5000).optional(),
+  mailer: mailerSettingsSchema.optional(),
 });
 
 export type RegisterInput = z.infer<typeof registerSchema>;

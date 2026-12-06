@@ -8,6 +8,7 @@ import { useState, type FormEvent } from 'react';
 import { api, errorMessage } from '@/lib/api';
 import type { OrgMember, Profile, Team } from '@/lib/types';
 import { Section } from '@/components/settings/section';
+import { AvatarManager } from '@/components/settings/avatar-manager';
 import { Confirm } from '@/components/ui/confirm';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { Empty } from '@/components/ui/empty';
@@ -56,6 +57,9 @@ export function OrgSettings({ org, profile, members, teams, isOwner }: { org: st
 
   return (
     <div className="flex flex-col gap-6">
+      {isOwner ? (
+        <AvatarManager target={profile} uploadUrl={`${base}/avatar`} deleteUrl={`${base}/avatar`} title={t('avatar')} />
+      ) : null}
       <Section title={t('general')}>
         <Form onSubmit={saveGeneral} className="flex flex-col gap-4">
           <TextField name="fullName" defaultValue={profile.fullName}>

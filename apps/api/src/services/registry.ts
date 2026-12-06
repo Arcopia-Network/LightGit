@@ -14,6 +14,7 @@ import type { ContributionService } from './contributions.js';
 import type { IssueService } from './issues.js';
 import type { PullService } from './pulls.js';
 import type { NotificationService } from './notifications.js';
+import type { MailerService } from './mailer.js';
 import type { BoardService } from './boards.js';
 import type { WikiService } from './wiki.js';
 import type { WebhookService } from './webhooks.js';
@@ -42,6 +43,7 @@ export interface ServiceRegistry {
   issues: IssueService;
   pulls: PullService;
   notifications: NotificationService;
+  mailer: MailerService;
   boards: BoardService;
   wiki: WikiService;
   webhooks: WebhookService;
