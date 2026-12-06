@@ -1,0 +1,251 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+/* ---------------------------------------------------------------------------
+ * Theme tokens. HeroUI v3 reads oklch CSS variables; LightGit maps its brand
+ * accent (config ui.primary_color, injected as --lg-primary on <html>) onto
+ * the HeroUI accent so every component follows the instance color.
+ * ------------------------------------------------------------------------- */
+:root,
+.light,
+[data-theme="light"] {
+  --accent: var(--lg-primary, oklch(0.585 0.233 277.117));
+  --accent-foreground: oklch(0.99 0 0);
+  --lg-diff-add: oklch(0.95 0.06 150);
+  --lg-diff-add-strong: oklch(0.88 0.1 150);
+  --lg-diff-del: oklch(0.95 0.04 25);
+  --lg-diff-del-strong: oklch(0.88 0.08 25);
+  --lg-diff-hunk: oklch(0.95 0.03 250);
+  --lg-code-bg: oklch(0.985 0 0);
+  --lg-heat-0: oklch(0.93 0.005 286);
+  --lg-heat-1: oklch(0.86 0.08 150);
+  --lg-heat-2: oklch(0.74 0.13 150);
+  --lg-heat-3: oklch(0.6 0.15 150);
+  --lg-heat-4: oklch(0.45 0.13 150);
+}
+
+.dark,
+[data-theme="dark"] {
+  --accent: var(--lg-primary, oklch(0.673 0.182 276.935));
+  --accent-foreground: oklch(0.99 0 0);
+  --lg-diff-add: oklch(0.3 0.06 150 / 0.55);
+  --lg-diff-add-strong: oklch(0.42 0.1 150 / 0.7);
+  --lg-diff-del: oklch(0.3 0.07 25 / 0.55);
+  --lg-diff-del-strong: oklch(0.42 0.11 25 / 0.7);
+  --lg-diff-hunk: oklch(0.3 0.04 250 / 0.6);
+  --lg-code-bg: oklch(0.21 0.006 286);
+  --lg-heat-0: oklch(0.27 0.006 286);
+  --lg-heat-1: oklch(0.38 0.08 150);
+  --lg-heat-2: oklch(0.5 0.12 150);
+  --lg-heat-3: oklch(0.62 0.15 150);
+  --lg-heat-4: oklch(0.74 0.17 150);
+}
+
+@theme inline {
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html {
+  scrollbar-gutter: stable;
+}
+
+body {
+  @apply bg-background text-foreground antialiased;
+  font-feature-settings: "cv11", "ss01";
+}
+
+/* --------------------------- syntax highlighting --------------------------- */
+.shiki,
+.shiki span {
+  color: var(--shiki-light);
+  background-color: transparent;
+}
+.dark .shiki,
+.dark .shiki span,
+[data-theme="dark"] .shiki,
+[data-theme="dark"] .shiki span {
+  color: var(--shiki-dark);
+}
+.hl span {
+  color: var(--shiki-light);
+}
+.dark .hl span,
+[data-theme="dark"] .hl span {
+  color: var(--shiki-dark);
+}
+
+/* --------------------------------- prose ---------------------------------- */
+.markdown-body {
+  @apply text-[15px] leading-7 text-foreground break-words;
+}
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
+  @apply mt-6 mb-3 font-semibold leading-tight scroll-mt-20;
+}
+.markdown-body h1 {
+  @apply text-2xl pb-2 border-b border-separator;
+}
+.markdown-body h2 {
+  @apply text-xl pb-1.5 border-b border-separator;
+}
+.markdown-body h3 {
+  @apply text-lg;
+}
+.markdown-body p,
+.markdown-body ul,
+.markdown-body ol,
+.markdown-body blockquote,
+.markdown-body table,
+.markdown-body pre,
+.markdown-body details {
+  @apply my-3;
+}
+.markdown-body ul {
+  @apply list-disc pl-6;
+}
+.markdown-body ol {
+  @apply list-decimal pl-6;
+}
+.markdown-body li + li {
+  @apply mt-1;
+}
+.markdown-body ul.contains-task-list {
+  @apply list-none pl-1;
+}
+.markdown-body .task-list-item input {
+  @apply mr-2 align-middle accent-[var(--accent)];
+}
+.markdown-body a {
+  @apply text-accent hover:underline underline-offset-2;
+}
+.markdown-body a.mention,
+.markdown-body a.issue-ref {
+  @apply font-semibold text-foreground hover:text-accent;
+}
+.markdown-body blockquote {
+  @apply border-l-4 border-separator pl-4 text-muted;
+}
+.markdown-body code {
+  @apply rounded-md bg-default px-1.5 py-0.5 font-mono text-[0.85em];
+}
+.markdown-body pre {
+  @apply overflow-x-auto rounded-xl border border-separator p-4 text-[13px] leading-6;
+  background-color: var(--lg-code-bg);
+}
+.markdown-body pre code {
+  @apply bg-transparent p-0 text-[13px];
+}
+.markdown-body img {
+  @apply inline-block max-w-full rounded-lg;
+}
+.markdown-body hr {
+  @apply my-6 border-separator;
+}
+.markdown-body table {
+  @apply block w-max max-w-full overflow-auto border-collapse text-sm;
+}
+.markdown-body th,
+.markdown-body td {
+  @apply border border-separator px-3 py-1.5;
+}
+.markdown-body th {
+  @apply bg-default font-semibold;
+}
+.markdown-body kbd {
+  @apply rounded border border-separator bg-default px-1.5 py-0.5 font-mono text-xs;
+}
+
+/* --------------------------------- code view ------------------------------- */
+.code-table {
+  @apply w-full border-collapse font-mono text-[13px] leading-[1.6rem];
+}
+.code-table td.ln {
+  @apply w-1 select-none whitespace-nowrap px-3 text-right align-top text-muted/70;
+}
+.code-table td.ln a:hover {
+  @apply text-foreground;
+}
+.code-table td.code {
+  @apply whitespace-pre pr-4 pl-2;
+}
+.code-table tr:target td,
+.code-table tr.is-selected td {
+  background-color: color-mix(in oklch, var(--accent) 12%, transparent);
+}
+
+/* ----------------------------------- diff ---------------------------------- */
+.diff-table {
+  @apply w-full border-collapse font-mono text-[12.5px] leading-[1.45rem];
+  table-layout: fixed;
+}
+.diff-table td.ln {
+  @apply w-12 select-none px-2 text-right align-top text-muted/70;
+}
+.diff-table td.marker {
+  @apply w-5 select-none text-center align-top;
+}
+.diff-table td.code {
+  @apply whitespace-pre-wrap break-all pr-4;
+}
+.diff-table tr.add td {
+  background-color: var(--lg-diff-add);
+}
+.diff-table tr.add td.ln {
+  background-color: var(--lg-diff-add-strong);
+}
+.diff-table tr.del td {
+  background-color: var(--lg-diff-del);
+}
+.diff-table tr.del td.ln {
+  background-color: var(--lg-diff-del-strong);
+}
+.diff-table tr.hunk td {
+  @apply py-1 text-muted;
+  background-color: var(--lg-diff-hunk);
+}
+.diff-table tr:hover .comment-btn {
+  @apply opacity-100;
+}
+
+/* ------------------------------- log viewer -------------------------------- */
+.log-view {
+  @apply font-mono text-[12.5px] leading-5;
+}
+.log-view .log-line:hover {
+  @apply bg-default/60;
+}
+.log-view .log-group {
+  @apply font-semibold text-accent;
+}
+.log-view .log-error {
+  @apply text-danger;
+}
+
+/* ------------------------------- heatmap ----------------------------------- */
+.heat-0 { background-color: var(--lg-heat-0); }
+.heat-1 { background-color: var(--lg-heat-1); }
+.heat-2 { background-color: var(--lg-heat-2); }
+.heat-3 { background-color: var(--lg-heat-3); }
+.heat-4 { background-color: var(--lg-heat-4); }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

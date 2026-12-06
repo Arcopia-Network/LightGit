@@ -1,0 +1,23 @@
+{
+  "name": "@lightgit/runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LightGit Actions runner (shell and docker executors)",
+  "bin": {
+    "lightgit-runner": "./src/main.ts"
+  },
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "typescript": "~5.9.3"
+  },
+  "dependencies": {
+    "@lightgit/shared": "workspace:*",
+    "tsx": "^4.20.3"
+  }
+}

@@ -1,0 +1,1602 @@
+// ===========================================================================
+//  LightGit Database Schema
+//
+//  ★ This file is the single source of truth (SQLite dialect). The PostgreSQL / MySQL schemas are
+//    derived automatically by scripts/gen-schemas.mjs; do not edit schema.{postgres,mysql}.prisma by hand
+//
+//  Cross-database compatibility rules (SQLite / PostgreSQL / MySQL):
+//   1. No Prisma `enum`        → use String + Zod enum validation from packages/shared
+//   2. No native `Json` type   → store JSON text in String (field names end with Json)
+//   3. No scalar array fields  → use join tables or comma-separated strings
+//   4. All primary keys use cuid(); all timestamps use DateTime (UTC)
+//   5. All unique indexes are built on normalized *Lower fields to avoid case-sensitivity differences between databases
+//   6. MySQL maps String to VARCHAR(191) by default: long text fields are marked with a trailing comment
+//      `// @mysql:<NativeType>` (Text / MediumText / VarChar(n)),
+//      converted to @db.<NativeType> during derivation; literal defaults on TEXT-type columns become expression defaults
+//   7. MySQL InnoDB index keys are limited to 3072 bytes: long fields in unique/composite indexes use hash columns
+// ===========================================================================
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/sqlite"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ===========================================================================
+//  1. Identity: users / organizations / teams
+// ===========================================================================
+
+/// Unified principal table: users and organizations share one namespace (type = "user" | "org")
+model User {
+  id            String  @id @default(cuid())
+  type          String  @default("user") // user | org
+  username      String
+  usernameLower String  @unique
+  email         String?
+  emailLower    String? @unique
+  fullName      String  @default("")
+  avatarUrl     String  @default("")  // @mysql:VarChar(512)
+  bio           String  @default("")  // @mysql:Text
+  website       String  @default("")  // @mysql:VarChar(512)
+  location      String  @default("")
+  company       String  @default("")
+
+  // Authentication (empty for organization records)
+  passwordHash String?
+  mustChangePwd Boolean @default(false)
+
+  // 2FA
+  twoFactorEnabled Boolean   @default(false)
+  totpSecretEnc    String? // TOTP secret encrypted with AES-256-GCM
+  totpActivatedAt  DateTime?
+
+  // Status
+  isAdmin       Boolean @default(false)
+  isActive      Boolean @default(true)
+  isRestricted  Boolean @default(false) // Restricted user: can only access explicitly granted repositories
+  emailVerified Boolean @default(false)
+  visibility    String  @default("public") // public | limited | private
+
+  // Organization-only
+  orgDefaultRepoPerm String @default("read") // Default permission of org members on org repositories
+  orgMembersVisible  Boolean @default(true)
+
+  // Stats (denormalized counters, updated by events)
+  numRepos       Int @default(0)
+  numStars       Int @default(0)
+  numFollowers   Int @default(0)
+  numFollowing   Int @default(0)
+  storageUsed    BigInt @default(0)
+
+  lastLoginAt   DateTime?
+  lastActiveAt  DateTime?
+  lockedUntil   DateTime?
+  failedLogins  Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  emails          UserEmail[]
+  sshKeys         SshKey[]
+  gpgKeys         GpgKey[]
+  tokens          AccessToken[]
+  sessions        Session[]
+  recoveryCodes   RecoveryCode[]
+  ownedRepos      Repository[]        @relation("RepoOwner")
+  collaborations  Collaborator[]
+  orgMemberships  OrgMember[]         @relation("OrgMemberUser")
+  orgMembers      OrgMember[]         @relation("OrgMemberOrg")
+  teamMemberships TeamMember[]
+  teams           Team[]              @relation("TeamOrg")
+  stars           Star[]
+  watches         Watch[]
+  followedBy      Follow[]            @relation("Followee")
+  following       Follow[]            @relation("Follower")
+  issues          Issue[]             @relation("IssuePoster")
+  assignedIssues  IssueAssignee[]
+  comments        Comment[]
+  reviews         Review[]
+  releases        Release[]
+  auditLogs       AuditLog[]          @relation("AuditActor")
+  notifications   Notification[]
+  activities      Activity[]          @relation("ActivityActor")
+  contributions   ContributionDay[]
+  webhooksCreated Webhook[]
+  packages        Package[]
+  actionRuns      ActionRun[]         @relation("RunTrigger")
+
+  @@index([type, isActive])
+  @@index([createdAt])
+  @@map("users")
+}
+
+/// Multiple email support (primary + secondary + verification status)
+model UserEmail {
+  id         String   @id @default(cuid())
+  userId     String
+  email      String
+  emailLower String   @unique
+  isPrimary  Boolean  @default(false)
+  isVerified Boolean  @default(false)
+  isPublic   Boolean  @default(false)
+  token      String?
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_emails")
+}
+
+/// Organization member (owner | admin | member)
+model OrgMember {
+  id        String   @id @default(cuid())
+  orgId     String
+  userId    String
+  role      String   @default("member")
+  isPublic  Boolean  @default(false)
+  invitedBy String?
+  createdAt DateTime @default(now())
+
+  org  User @relation("OrgMemberOrg", fields: [orgId], references: [id], onDelete: Cascade)
+  user User @relation("OrgMemberUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, userId])
+  @@index([userId])
+  @@map("org_members")
+}
+
+/// Team: permission group within an organization
+model Team {
+  id            String  @id @default(cuid())
+  orgId         String
+  name          String
+  nameLower     String
+  description   String  @default("")  // @mysql:Text
+  /// none | read | write | admin | owner — base team permission
+  permission    String  @default("read")
+  /// Whether the team includes all organization repositories
+  includesAllRepos Boolean @default(false)
+  canCreateOrgRepo Boolean @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  org      User           @relation("TeamOrg", fields: [orgId], references: [id], onDelete: Cascade)
+  members  TeamMember[]
+  repos    TeamRepository[]
+  units    TeamUnit[]
+
+  @@unique([orgId, nameLower])
+  @@map("teams")
+}
+
+model TeamMember {
+  id        String   @id @default(cuid())
+  teamId    String
+  userId    String
+  createdAt DateTime @default(now())
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId])
+  @@index([userId])
+  @@map("team_members")
+}
+
+model TeamRepository {
+  teamId String
+  repoId String
+
+  team Team       @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, repoId])
+  @@index([repoId])
+  @@map("team_repositories")
+}
+
+/// Fine-grained team permission on a single unit (overrides Team.permission)
+model TeamUnit {
+  id         String @id @default(cuid())
+  teamId     String
+  /// code | issues | pulls | wiki | releases | actions | packages | projects | settings
+  unit       String
+  permission String @default("read")
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, unit])
+  @@map("team_units")
+}
+
+model Follow {
+  id         String   @id @default(cuid())
+  followerId String
+  followeeId String
+  createdAt  DateTime @default(now())
+
+  follower User @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  followee User @relation("Followee", fields: [followeeId], references: [id], onDelete: Cascade)
+
+  @@unique([followerId, followeeId])
+  @@map("follows")
+}
+
+// ===========================================================================
+//  2. Credentials: sessions / PAT / SSH / GPG / Deploy Key
+// ===========================================================================
+
+model Session {
+  id           String   @id @default(cuid())
+  userId       String
+  /// sha256 of the refresh token; plaintext is never stored
+  refreshHash  String   @unique
+  userAgent    String   @default("")  // @mysql:VarChar(512)
+  ip           String   @default("")
+  /// Whether 2FA has been verified in this session
+  twoFactorOk  Boolean  @default(false)
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime @default(now())
+  lastUsedAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("sessions")
+}
+
+/// One-time 2FA recovery code (stored as bcrypt/argon hash)
+model RecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("recovery_codes")
+}
+
+/// Personal Access Token
+model AccessToken {
+  id         String    @id @default(cuid())
+  userId     String
+  name       String
+  /// sha256(token); plaintext is returned only once at creation
+  tokenHash  String    @unique
+  /// Display prefix, e.g. lgp_AbCd…
+  tokenLast8 String    @default("")
+  /// Comma-separated scopes: repo:read,repo:write,issue:write,admin:org,package:write,actions:write…
+  scopes     String    @default("repo:read")  // @mysql:Text
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  lastUsedIp String    @default("")
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@map("access_tokens")
+}
+
+/// User-level SSH public key
+model SshKey {
+  id          String    @id @default(cuid())
+  userId      String
+  title       String
+  /// Full public key content (including type prefix)
+  content     String  // @mysql:Text
+  /// SHA256:base64 fingerprint (unique)
+  fingerprint String    @unique
+  keyType     String // ssh-ed25519 | rsa-sha2-256 | ...
+  bits        Int       @default(0)
+  /// Whether this is used for signature verification (signing key)
+  isVerifyOnly Boolean  @default(false)
+  lastUsedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("ssh_keys")
+}
+
+/// Repository-level deploy key (read/write)
+model DeployKey {
+  id          String    @id @default(cuid())
+  repoId      String
+  title       String
+  content     String  // @mysql:Text
+  fingerprint String
+  keyType     String
+  writable    Boolean   @default(false)
+  lastUsedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([repoId, fingerprint])
+  @@index([fingerprint])
+  @@map("deploy_keys")
+}
+
+/// GPG public key (for commit signature verification)
+model GpgKey {
+  id            String    @id @default(cuid())
+  userId        String
+  /// Long key ID (16 hex)
+  keyId         String    @unique
+  /// Full fingerprint (40 hex)
+  fingerprint   String    @unique
+  /// Armored public key
+  publicKeyArmored String  // @mysql:MediumText
+  /// Emails declared by this key, comma-separated
+  emails        String    @default("")  // @mysql:Text
+  canSign       Boolean   @default(true)
+  canCertify    Boolean   @default(true)
+  primaryKeyId  String? // Subkey points to its primary key
+  expiresAt     DateTime?
+  verified      Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("gpg_keys")
+}
+
+// ===========================================================================
+//  3. Repository core
+// ===========================================================================
+
+model Repository {
+  id            String  @id @default(cuid())
+  ownerId       String
+  /// Denormalized owner name for routing and search
+  ownerName     String
+  name          String
+  nameLower     String
+  description   String  @default("")  // @mysql:Text
+  website       String  @default("")  // @mysql:VarChar(512)
+  /// Comma-separated topics
+  topics        String  @default("")  // @mysql:Text
+
+  isPrivate     Boolean @default(false)
+  isArchived    Boolean @default(false)
+  isTemplate    Boolean @default(false)
+  isEmpty       Boolean @default(true)
+  isFork        Boolean @default(false)
+  isMirror      Boolean @default(false)
+
+  defaultBranch String  @default("main")
+  /// Path relative to storage.repo_root:<ownerLower>/<nameLower>.git
+  relPath       String  // @mysql:VarChar(512)
+
+  /// Enabled units, comma-separated (code,issues,pulls,wiki,...)
+  enabledUnits  String  @default("code,issues,pulls,releases,wiki,actions,packages,projects")  // @mysql:VarChar(255)
+
+  // PR merge strategy toggles
+  allowMerge      Boolean @default(true)
+  allowSquash     Boolean @default(true)
+  allowRebase     Boolean @default(true)
+  deleteBranchOnMerge Boolean @default(false)
+  allowForkPr     Boolean @default(true)
+
+  // Fork / template source
+  forkFromId    String?
+  templateFromId String?
+
+  // Stats
+  sizeBytes     BigInt @default(0)
+  lfsSizeBytes  BigInt @default(0)
+  numStars      Int    @default(0)
+  numForks      Int    @default(0)
+  numWatches    Int    @default(0)
+  numIssues     Int    @default(0)
+  numClosedIssues Int  @default(0)
+  numPulls      Int    @default(0)
+  numClosedPulls Int   @default(0)
+  numReleases   Int    @default(0)
+  numCommits    Int    @default(0)
+  /// Auto-increment index cursor shared by issues and PRs
+  issueIndexCursor Int @default(0)
+
+  lastPushedAt  DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  owner        User             @relation("RepoOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  forkFrom     Repository?      @relation("RepoFork", fields: [forkFromId], references: [id], onDelete: SetNull)
+  forks        Repository[]     @relation("RepoFork")
+  collaborators Collaborator[]
+  teams        TeamRepository[]
+  deployKeys   DeployKey[]
+  protections  BranchProtection[]
+  releases     Release[]
+  issues       Issue[]
+  pulls        PullRequest[]
+  labels       Label[]
+  milestones   Milestone[]
+  boards       ProjectBoard[]
+  webhooks     Webhook[]
+  stars        Star[]
+  watches      Watch[]
+  mirror       MirrorConfig?
+  wiki         WikiPage[]
+  lfsObjects   LfsObject[]
+  lfsLocks     LfsLock[]
+  actionRuns   ActionRun[]
+  actionSecrets ActionSecret[]
+  actionVars   ActionVariable[]
+  packages     Package[]
+  activities   Activity[]
+  codeIndex    CodeIndexEntry[]
+  commitStatuses CommitStatus[]
+  commitSignatures CommitSignature[]
+  pushLogs     PushLog[]
+  tasks        RepoTask[]
+
+  @@unique([ownerId, nameLower])
+  @@index([isPrivate, updatedAt])
+  @@index([ownerName, nameLower])
+  @@index([forkFromId])
+  @@map("repositories")
+}
+
+/// Repository collaborator (direct grant; the max of this and team grants applies)
+model Collaborator {
+  id         String   @id @default(cuid())
+  repoId     String
+  userId     String
+  /// read | write | admin
+  permission String   @default("read")
+  createdAt  DateTime @default(now())
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  user User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([repoId, userId])
+  @@index([userId])
+  @@map("collaborators")
+}
+
+/// Branch protection rule (supports glob patterns, e.g. release/*)
+model BranchProtection {
+  id        String @id @default(cuid())
+  repoId    String
+  /// Branch name or glob pattern
+  pattern   String  // @mysql:VarChar(255)
+
+  blockForcePush   Boolean @default(true)
+  blockDeletion    Boolean @default(true)
+  /// Disallow direct pushes; changes must go through a PR
+  requirePullRequest Boolean @default(false)
+  requiredApprovals  Int     @default(0)
+  dismissStaleApprovals Boolean @default(false)
+  requireCodeOwnerReview Boolean @default(false)
+  /// Required status checks, comma-separated context names
+  requiredStatusChecks   String  @default("")  // @mysql:Text
+  requireUpToDate        Boolean @default(false)
+  /// Require GPG-signed commits
+  requireSignedCommits   Boolean @default(false)
+  requireLinearHistory   Boolean @default(false)
+  /// Only these users/teams may push (comma-separated ids); empty means normal permissions apply
+  pushWhitelistUserIds   String  @default("")  // @mysql:Text
+  pushWhitelistTeamIds   String  @default("")  // @mysql:Text
+  /// Whether admins are subject to the rule
+  enforceForAdmins       Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([repoId, pattern])
+  @@map("branch_protections")
+}
+
+/// External repository mirror / import configuration
+model MirrorConfig {
+  id           String    @id @default(cuid())
+  repoId       String    @unique
+  /// pull | push
+  direction    String    @default("pull")
+  remoteUrl    String  // @mysql:Text
+  /// Encrypted credentials
+  authUsername String    @default("")
+  authSecretEnc String   @default("")  // @mysql:Text
+  interval     Int       @default(28800000) // ms
+  enabled      Boolean   @default(true)
+  syncOnStart  Boolean   @default(true)
+  lastSyncAt   DateTime?
+  nextSyncAt   DateTime?
+  lastError    String    @default("")  // @mysql:Text
+  /// Sync LFS / wiki / issues
+  syncLfs      Boolean   @default(false)
+  syncWiki     Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@index([enabled, nextSyncAt])
+  @@map("mirror_configs")
+}
+
+model Star {
+  id        String   @id @default(cuid())
+  userId    String
+  repoId    String
+  createdAt DateTime @default(now())
+
+  user User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, repoId])
+  @@index([repoId])
+  @@map("stars")
+}
+
+model Watch {
+  id        String   @id @default(cuid())
+  userId    String
+  repoId    String
+  /// watching | not_watching | ignoring | custom
+  mode      String   @default("watching")
+  createdAt DateTime @default(now())
+
+  user User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, repoId])
+  @@index([repoId])
+  @@map("watches")
+}
+
+/// Audit and event-sourcing record for each push
+model PushLog {
+  id        String   @id @default(cuid())
+  repoId    String
+  pusherId  String?
+  /// http | ssh
+  protocol  String
+  refName   String  // @mysql:VarChar(255)
+  oldSha    String
+  newSha    String
+  /// create | update | delete | force
+  changeType String
+  commitCount Int     @default(0)
+  bytes     BigInt   @default(0)
+  ip        String   @default("")
+  createdAt DateTime @default(now())
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@index([repoId, createdAt])
+  @@map("push_logs")
+}
+
+/// Cached commit signature verification results (GPG / SSH signatures)
+model CommitSignature {
+  id         String   @id @default(cuid())
+  repoId     String
+  sha        String
+  /// gpg | ssh | none
+  sigType    String   @default("none")
+  /// verified | unverified | unsigned | expired | revoked | unknown_key | bad_signature
+  state      String   @default("unsigned")
+  signerKeyId String  @default("")
+  signerUserId String?
+  signerEmail String  @default("")  // @mysql:VarChar(255)
+  reason     String   @default("")  // @mysql:Text
+  verifiedAt DateTime @default(now())
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([repoId, sha])
+  @@map("commit_signatures")
+}
+
+/// Commit status check (CI results, used by branch protection)
+model CommitStatus {
+  id          String   @id @default(cuid())
+  repoId      String
+  sha         String
+  /// pending | success | failure | error
+  state       String
+  context     String  // @mysql:VarChar(255)
+  targetUrl   String   @default("")  // @mysql:Text
+  description String   @default("")  // @mysql:Text
+  creatorId   String?
+  createdAt   DateTime @default(now())
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@index([repoId, sha, context])
+  @@map("commit_statuses")
+}
+
+// ===========================================================================
+//  4. Releases & attachments
+// ===========================================================================
+
+model Release {
+  id           String    @id @default(cuid())
+  repoId       String
+  authorId     String?
+  tagName      String  // @mysql:VarChar(255)
+  /// Commit the tag points to
+  targetCommitish String  @default("")  // @mysql:VarChar(255)
+  sha          String    @default("")
+  title        String    @default("")  // @mysql:Text
+  bodyMarkdown String    @default("")  // @mysql:MediumText
+  isDraft      Boolean   @default(false)
+  isPrerelease Boolean   @default(false)
+  /// Tag only (no release content)
+  isTagOnly    Boolean   @default(false)
+  numDownloads Int       @default(0)
+  publishedAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  repo   Repository       @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  author User?            @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  assets ReleaseAsset[]
+
+  @@unique([repoId, tagName])
+  @@index([repoId, isDraft, publishedAt])
+  @@map("releases")
+}
+
+model ReleaseAsset {
+  id          String   @id @default(cuid())
+  releaseId   String
+  name        String  // @mysql:VarChar(255)
+  /// Relative storage path attachments/<repoId>/<releaseId>/<uuid>
+  storagePath String  // @mysql:VarChar(512)
+  size        BigInt   @default(0)
+  contentType String   @default("application/octet-stream")  // @mysql:VarChar(255)
+  sha256      String   @default("")
+  downloads   Int      @default(0)
+  uploaderId  String?
+  createdAt   DateTime @default(now())
+
+  release Release @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+
+  @@unique([releaseId, name])
+  @@map("release_assets")
+}
+
+/// Generic attachment (images and files in issues/PRs/comments)
+model Attachment {
+  id          String   @id @default(cuid())
+  uploaderId  String
+  /// issue | comment | release | wiki
+  ownerType   String
+  ownerId     String?
+  name        String  // @mysql:VarChar(255)
+  storagePath String  // @mysql:VarChar(512)
+  size        BigInt   @default(0)
+  contentType String   @default("")  // @mysql:VarChar(255)
+  createdAt   DateTime @default(now())
+
+  @@index([ownerType, ownerId])
+  @@map("attachments")
+}
+
+// ===========================================================================
+//  5. Git LFS
+// ===========================================================================
+
+model LfsObject {
+  id        String   @id @default(cuid())
+  repoId    String
+  oid       String // sha256
+  size      BigInt
+  /// lfs/<oid[0:2]>/<oid[2:4]>/<oid>
+  storagePath String  // @mysql:VarChar(512)
+  createdAt DateTime @default(now())
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([repoId, oid])
+  @@index([oid])
+  @@map("lfs_objects")
+}
+
+model LfsLock {
+  id        String   @id @default(cuid())
+  repoId    String
+  path      String  // @mysql:VarChar(512)
+  ownerId   String
+  createdAt DateTime @default(now())
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([repoId, path])
+  @@map("lfs_locks")
+}
+
+// ===========================================================================
+//  6. Issue / PR collaboration
+// ===========================================================================
+
+/// Issues and PRs share one index space (consistent with GitHub/Gitea)
+model Issue {
+  id           String    @id @default(cuid())
+  repoId       String
+  index        Int // Per-repository index #123
+  posterId     String?
+  title        String  // @mysql:VarChar(255)
+  bodyMarkdown String    @default("")  // @mysql:MediumText
+  /// open | closed
+  state        String    @default("open")
+  isPull       Boolean   @default(false)
+  isLocked     Boolean   @default(false)
+  lockReason   String    @default("")
+  milestoneId  String?
+  numComments  Int       @default(0)
+  closedAt     DateTime?
+  closedById   String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  repo       Repository      @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  poster     User?           @relation("IssuePoster", fields: [posterId], references: [id], onDelete: SetNull)
+  milestone  Milestone?      @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+  pull       PullRequest?
+  comments   Comment[]
+  labels     IssueLabel[]
+  assignees  IssueAssignee[]
+  cards      BoardCard[]
+  references IssueReference[] @relation("RefSource")
+  referencedBy IssueReference[] @relation("RefTarget")
+  timeline   IssueEvent[]
+  reactions  Reaction[]
+
+  @@unique([repoId, index])
+  @@index([repoId, state, updatedAt])
+  @@index([posterId])
+  @@index([milestoneId])
+  @@map("issues")
+}
+
+model PullRequest {
+  id      String @id @default(cuid())
+  issueId String @unique
+  repoId  String
+  index   Int
+
+  /// Target
+  baseRepoId String
+  baseBranch String  // @mysql:VarChar(255)
+  baseSha    String @default("")
+  /// Source (may be a fork repository)
+  headRepoId String?
+  headBranch String  // @mysql:VarChar(255)
+  headSha    String @default("")
+  /// Display info retained when the fork has been deleted
+  headLabel  String @default("")  // @mysql:VarChar(255)
+
+  /// merge | squash | rebase
+  mergeStyle    String?
+  /// open | closed | merged
+  prState       String  @default("open")
+  isDraft       Boolean @default(false)
+  /// mergeable | conflicting | checking | unknown
+  mergeableState String @default("unknown")
+  conflictedFilesJson String @default("[]")  // @mysql:MediumText
+
+  mergedAt      DateTime?
+  mergedById    String?
+  mergeCommitSha String   @default("")
+  mergeBaseSha   String   @default("")
+
+  numCommits    Int @default(0)
+  numFilesChanged Int @default(0)
+  numAdditions  Int @default(0)
+  numDeletions  Int @default(0)
+  /// approved | changes_requested | pending | empty
+  reviewState   String @default("")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  issue    Issue        @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  repo     Repository   @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  reviews  Review[]
+  requestedReviewers ReviewRequest[]
+
+  @@index([repoId, prState])
+  @@index([baseRepoId, baseBranch])
+  @@index([headRepoId, headBranch])
+  @@map("pull_requests")
+}
+
+model Comment {
+  id           String    @id @default(cuid())
+  issueId      String
+  authorId     String?
+  /// comment | review_comment | review_summary | system
+  kind         String    @default("comment")
+  bodyMarkdown String  // @mysql:MediumText
+
+  // Inline review position (kind = review_comment)
+  reviewId     String?
+  filePath     String?  // @mysql:Text
+  /// LEFT | RIGHT
+  diffSide     String?
+  line         Int?
+  startLine    Int?
+  /// Commit the comment is based on
+  commitSha    String?
+  diffHunk     String?  // @mysql:MediumText
+  /// Parent comment being replied to (thread)
+  replyToId    String?
+  /// Whether resolved (conversation resolved)
+  isResolved   Boolean   @default(false)
+  resolvedById String?
+  /// Line numbers invalidated after code changes
+  isOutdated   Boolean   @default(false)
+
+  editedAt  DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  issue     Issue      @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  author    User?      @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  review    Review?    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  replyTo   Comment?   @relation("CommentThread", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   Comment[]  @relation("CommentThread")
+  reactions Reaction[]
+
+  @@index([issueId, createdAt])
+  @@index([reviewId])
+  @@map("comments")
+}
+
+model Review {
+  id        String    @id @default(cuid())
+  pullId    String
+  reviewerId String?
+  /// pending | approved | changes_requested | commented | dismissed
+  state     String    @default("pending")
+  bodyMarkdown String @default("")  // @mysql:MediumText
+  commitSha String    @default("")
+  /// Whether dismissed due to new commits
+  isStale   Boolean   @default(false)
+  dismissedById String?
+  dismissReason String @default("")  // @mysql:Text
+  submittedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  pull     PullRequest @relation(fields: [pullId], references: [id], onDelete: Cascade)
+  reviewer User?       @relation(fields: [reviewerId], references: [id], onDelete: SetNull)
+  comments Comment[]
+
+  @@index([pullId, state])
+  @@map("reviews")
+}
+
+model ReviewRequest {
+  id        String   @id @default(cuid())
+  pullId    String
+  /// Requested user or team (exactly one)
+  userId    String?
+  teamId    String?
+  requestedById String?
+  createdAt DateTime @default(now())
+
+  pull PullRequest @relation(fields: [pullId], references: [id], onDelete: Cascade)
+
+  @@unique([pullId, userId, teamId])
+  @@map("review_requests")
+}
+
+model Label {
+  id          String @id @default(cuid())
+  /// Repository label or shared organization label (exactly one)
+  repoId      String?
+  orgId       String?
+  name        String
+  description String @default("")  // @mysql:Text
+  /// #rrggbb
+  color       String @default("#6366f1")
+  /// Whether this is an "exclusive group" label (e.g. kind/*)
+  exclusive   Boolean @default(false)
+  numIssues   Int     @default(0)
+  createdAt   DateTime @default(now())
+
+  repo   Repository?  @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  issues IssueLabel[]
+
+  @@index([repoId])
+  @@index([orgId])
+  @@map("labels")
+}
+
+model IssueLabel {
+  issueId String
+  labelId String
+  addedById String?
+  createdAt DateTime @default(now())
+
+  issue Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  label Label @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@id([issueId, labelId])
+  @@index([labelId])
+  @@map("issue_labels")
+}
+
+model IssueAssignee {
+  issueId String
+  userId  String
+  createdAt DateTime @default(now())
+
+  issue Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([issueId, userId])
+  @@index([userId])
+  @@map("issue_assignees")
+}
+
+model Milestone {
+  id          String    @id @default(cuid())
+  repoId      String
+  title       String
+  description String    @default("")  // @mysql:Text
+  /// open | closed
+  state       String    @default("open")
+  dueDate     DateTime?
+  numIssues   Int       @default(0)
+  numClosedIssues Int   @default(0)
+  closedAt    DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  repo   Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  issues Issue[]
+
+  @@index([repoId, state])
+  @@map("milestones")
+}
+
+/// Issue timeline event (state changes, labels, assignments, references, merges, etc.)
+model IssueEvent {
+  id        String   @id @default(cuid())
+  issueId   String
+  actorId   String?
+  /// closed | reopened | labeled | unlabeled | assigned | unassigned |
+  /// milestoned | renamed | referenced | commit_referenced | merged |
+  /// review_requested | branch_deleted | locked | unlocked | moved_column
+  kind      String
+  /// Event payload as JSON text
+  payloadJson String @default("{}")  // @mysql:Text
+  createdAt DateTime @default(now())
+
+  issue Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  @@index([issueId, createdAt])
+  @@map("issue_events")
+}
+
+/// Issue cross-reference (#123 / commit message reference / PR closes)
+model IssueReference {
+  id        String   @id @default(cuid())
+  sourceId  String
+  targetId  String
+  /// mention | closes | duplicate | commit
+  kind      String   @default("mention")
+  createdAt DateTime @default(now())
+
+  source Issue @relation("RefSource", fields: [sourceId], references: [id], onDelete: Cascade)
+  target Issue @relation("RefTarget", fields: [targetId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceId, targetId, kind])
+  @@index([targetId])
+  @@map("issue_references")
+}
+
+model Reaction {
+  id        String   @id @default(cuid())
+  userId    String
+  /// +1 | -1 | laugh | hooray | confused | heart | rocket | eyes
+  content   String
+  issueId   String?
+  commentId String?
+  createdAt DateTime @default(now())
+
+  issue   Issue?   @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  comment Comment? @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, content, issueId, commentId])
+  @@map("reactions")
+}
+
+// ===========================================================================
+//  7. Kanban boards
+// ===========================================================================
+
+model ProjectBoard {
+  id          String   @id @default(cuid())
+  /// Repository board or organization board
+  repoId      String?
+  orgId       String?
+  title       String
+  description String   @default("")  // @mysql:Text
+  /// none | basic_kanban | bugs_triage
+  template    String   @default("basic_kanban")
+  /// open | closed
+  state       String   @default("open")
+  position    Int      @default(0)
+  creatorId   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  repo    Repository?   @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  columns BoardColumn[]
+
+  @@index([repoId, state])
+  @@index([orgId, state])
+  @@map("project_boards")
+}
+
+model BoardColumn {
+  id       String @id @default(cuid())
+  boardId  String
+  title    String
+  /// Floating-point ordering for drag-and-drop insertion
+  position Float  @default(0)
+  /// todo | in_progress | done | backlog | custom — determines automatic transition semantics
+  kind     String @default("custom")
+  /// Maximum number of cards (WIP limit); 0 means unlimited
+  wipLimit Int    @default(0)
+  createdAt DateTime @default(now())
+
+  board ProjectBoard @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  cards BoardCard[]
+
+  @@index([boardId, position])
+  @@map("board_columns")
+}
+
+model BoardCard {
+  id        String   @id @default(cuid())
+  columnId  String
+  /// Linked issue/PR, or a plain-text note
+  issueId   String?
+  note      String   @default("")  // @mysql:Text
+  position  Float    @default(0)
+  creatorId String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  column BoardColumn @relation(fields: [columnId], references: [id], onDelete: Cascade)
+  issue  Issue?      @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  @@index([columnId, position])
+  @@index([issueId])
+  @@map("board_cards")
+}
+
+// ===========================================================================
+//  8. Wiki (metadata index; content lives in <repo>.wiki.git)
+// ===========================================================================
+
+model WikiPage {
+  id        String   @id @default(cuid())
+  repoId    String
+  /// URL slug
+  slug      String
+  title     String  // @mysql:VarChar(255)
+  /// File name within the wiki repository, e.g. Home.md
+  filePath  String  // @mysql:VarChar(512)
+  /// Last commit sha (git is the source of truth for content)
+  lastCommitSha String @default("")
+  lastEditorId  String?
+  /// Short summary, used for search
+  excerpt   String   @default("")  // @mysql:Text
+  isSidebar Boolean  @default(false)
+  isFooter  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([repoId, slug])
+  @@map("wiki_pages")
+}
+
+// ===========================================================================
+//  9. Webhooks
+// ===========================================================================
+
+model Webhook {
+  id        String @id @default(cuid())
+  /// Repository / organization / system level (one of them non-null; all null for system level)
+  repoId    String?
+  orgId     String?
+  creatorId String?
+
+  url       String  // @mysql:Text
+  /// json | form
+  contentType String @default("json")
+  secretEnc String  @default("")  // @mysql:Text
+  /// Comma-separated events:push,pull_request,issues,issue_comment,release,create,delete,
+  /// pull_request_review,pull_request_comment,fork,wiki,package,status,workflow_run
+  events    String  @default("push")  // @mysql:Text
+  /// Branch filter glob; empty means all
+  branchFilter String @default("")  // @mysql:VarChar(255)
+  isActive  Boolean @default(true)
+  skipTlsVerify Boolean @default(false)
+  /// gitea | github | slack | discord | custom
+  kind      String  @default("gitea")
+
+  lastStatus String  @default("") // ok | fail | none
+  lastDeliveryAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  repo       Repository?       @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  creator    User?             @relation(fields: [creatorId], references: [id], onDelete: SetNull)
+  deliveries WebhookDelivery[]
+
+  @@index([repoId, isActive])
+  @@index([orgId, isActive])
+  @@map("webhooks")
+}
+
+model WebhookDelivery {
+  id          String    @id @default(cuid())
+  webhookId   String
+  /// UUID, used as X-LightGit-Delivery
+  deliveryId  String    @unique
+  event       String
+  /// pending | success | failed | retrying
+  status      String    @default("pending")
+  attempt     Int       @default(0)
+  requestHeadersJson String @default("{}")  // @mysql:Text
+  requestBody String    @default("")  // @mysql:MediumText
+  responseStatus Int?
+  responseHeadersJson String @default("{}")  // @mysql:Text
+  responseBody String   @default("")  // @mysql:MediumText
+  errorMessage String   @default("")  // @mysql:Text
+  durationMs  Int       @default(0)
+  nextRetryAt DateTime?
+  createdAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  webhook Webhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
+  @@index([webhookId, createdAt])
+  @@index([status, nextRetryAt])
+  @@map("webhook_deliveries")
+}
+
+// ===========================================================================
+//  10. Actions (CI/CD)
+// ===========================================================================
+
+model Runner {
+  id          String    @id @default(cuid())
+  name        String
+  /// sha256(registration/auth token)
+  tokenHash   String    @unique
+  /// Scope: system (null,null) / organization / repository
+  ownerId     String?
+  repoId      String?
+  /// Comma-separated labels:self-hosted,linux,x64,docker
+  labels      String    @default("self-hosted,linux")  // @mysql:Text
+  /// shell | docker
+  executor    String    @default("shell")
+  version     String    @default("")
+  os          String    @default("")
+  arch        String    @default("")
+  /// idle | active | offline
+  status      String    @default("offline")
+  lastSeenAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  jobs ActionJob[]
+
+  @@index([status, lastSeenAt])
+  @@map("runners")
+}
+
+model ActionRun {
+  id          String    @id @default(cuid())
+  repoId      String
+  /// Per-repository auto-increment number #42
+  index       Int
+  /// Workflow file path .workflows/ci.yml
+  workflowPath String  // @mysql:VarChar(512)
+  workflowName String   @default("")  // @mysql:VarChar(255)
+  /// push | pull_request | release | schedule | manual | issues
+  event       String
+  triggerUserId String?
+  /// Commit / branch / tag
+  headSha     String
+  headBranch  String    @default("")  // @mysql:VarChar(255)
+  /// Associated PR (event = pull_request)
+  pullId      String?
+  /// queued | in_progress | success | failure | cancelled | skipped | timed_out
+  status      String    @default("queued")
+  /// Event payload snapshot JSON
+  payloadJson String    @default("{}")  // @mysql:MediumText
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  durationMs  Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  repo        Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  triggerUser User?      @relation("RunTrigger", fields: [triggerUserId], references: [id], onDelete: SetNull)
+  jobs        ActionJob[]
+  artifacts   ActionArtifact[]
+
+  @@unique([repoId, index])
+  @@index([repoId, status])
+  @@index([headSha])
+  @@map("action_runs")
+}
+
+model ActionJob {
+  id        String    @id @default(cuid())
+  runId     String
+  runnerId  String?
+  /// Job key in the workflow
+  jobKey    String
+  name      String  // @mysql:VarChar(255)
+  /// Dependent job keys, comma-separated (needs)
+  needs     String    @default("")  // @mysql:Text
+  runsOn    String    @default("")  // @mysql:VarChar(255)
+  /// Fully resolved job definition (steps, env, container, timeout, if) as JSON
+  definitionJson String @default("{}")  // @mysql:MediumText
+  /// Matrix combination of this job instance as JSON ({} when not a matrix job)
+  matrixJson String     @default("{}")  // @mysql:Text
+  /// Outputs set by the job (::set-output / $GITHUB_OUTPUT) as JSON
+  outputsJson String    @default("{}")  // @mysql:Text
+  /// Single-use token the runner uses for this job (sha256)
+  tokenHash  String     @default("")
+  /// queued | in_progress | success | failure | cancelled | skipped
+  status    String    @default("queued")
+  /// Exit code
+  exitCode  Int?
+  /// Relative path of the log file
+  logPath   String    @default("")  // @mysql:VarChar(512)
+  logSize   BigInt    @default(0)
+  attempt   Int       @default(1)
+  startedAt DateTime?
+  finishedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  run    ActionRun   @relation(fields: [runId], references: [id], onDelete: Cascade)
+  runner Runner?     @relation(fields: [runnerId], references: [id], onDelete: SetNull)
+  steps  ActionStep[]
+
+  @@unique([runId, jobKey])
+  @@index([status, createdAt])
+  @@map("action_jobs")
+}
+
+model ActionStep {
+  id        String    @id @default(cuid())
+  jobId     String
+  number    Int
+  name      String  // @mysql:Text
+  /// run command or uses reference
+  commandText String  @default("")  // @mysql:MediumText
+  /// queued | in_progress | success | failure | skipped
+  status    String    @default("queued")
+  exitCode  Int?
+  /// Byte offset range of the log within the job log file
+  logOffset BigInt    @default(0)
+  logLength BigInt    @default(0)
+  startedAt DateTime?
+  finishedAt DateTime?
+
+  job ActionJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, number])
+  @@map("action_steps")
+}
+
+model ActionArtifact {
+  id          String   @id @default(cuid())
+  runId       String
+  name        String  // @mysql:VarChar(255)
+  storagePath String  // @mysql:VarChar(512)
+  size        BigInt   @default(0)
+  sha256      String   @default("")
+  expiresAt   DateTime?
+  createdAt   DateTime @default(now())
+
+  run ActionRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, name])
+  @@map("action_artifacts")
+}
+
+model ActionSecret {
+  id        String   @id @default(cuid())
+  repoId    String?
+  orgId     String?
+  name      String
+  /// AES-256-GCM encrypted; never echoed back
+  valueEnc  String  // @mysql:MediumText
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  repo Repository? @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([repoId, name])
+  @@index([orgId])
+  @@map("action_secrets")
+}
+
+model ActionVariable {
+  id        String   @id @default(cuid())
+  repoId    String?
+  orgId     String?
+  name      String
+  value     String  // @mysql:MediumText
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  repo Repository? @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([repoId, name])
+  @@map("action_variables")
+}
+
+// ===========================================================================
+//  11. Package registry
+// ===========================================================================
+
+model Package {
+  id        String   @id @default(cuid())
+  /// npm dist-tags as JSON ({"latest":"1.2.0","next":"2.0.0-rc.1"})
+  distTagsJson String @default("{}")  // @mysql:Text
+  /// Owning owner (user or organization)
+  ownerId   String
+  /// Optional linked repository
+  repoId    String?
+  /// generic | npm | docker | pypi | maven
+  type      String
+  name      String  // @mysql:VarChar(255)
+  nameLower String  // @mysql:VarChar(255)
+  description String  @default("")  // @mysql:Text
+  isPrivate Boolean   @default(false)
+  numVersions Int     @default(0)
+  numDownloads Int    @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  owner    User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  repo     Repository?     @relation(fields: [repoId], references: [id], onDelete: SetNull)
+  versions PackageVersion[]
+
+  @@unique([ownerId, type, nameLower])
+  @@index([type, updatedAt])
+  @@map("packages")
+}
+
+model PackageVersion {
+  id         String   @id @default(cuid())
+  packageId  String
+  version    String  // @mysql:VarChar(255)
+  /// Type-specific metadata (npm package.json / OCI manifest) as JSON text
+  metadataJson String @default("{}")  // @mysql:MediumText
+  isPrerelease Boolean @default(false)
+  isYanked   Boolean  @default(false)
+  creatorId  String?
+  numDownloads Int    @default(0)
+  createdAt  DateTime @default(now())
+
+  package Package      @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  files   PackageFile[]
+
+  @@unique([packageId, version])
+  @@map("package_versions")
+}
+
+model PackageFile {
+  id          String   @id @default(cuid())
+  versionId   String
+  name        String  // @mysql:VarChar(255)
+  storagePath String  // @mysql:VarChar(512)
+  size        BigInt   @default(0)
+  sha256      String   @default("")
+  sha512      String   @default("")
+  contentType String   @default("application/octet-stream")  // @mysql:VarChar(255)
+  numDownloads Int     @default(0)
+  createdAt   DateTime @default(now())
+
+  version PackageVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+
+  @@unique([versionId, name])
+  @@index([sha256])
+  @@map("package_files")
+}
+
+// ===========================================================================
+//  12. Notifications / activity / audit / search / tasks
+// ===========================================================================
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  repoId    String?
+  issueId   String?
+  actionRunId String?
+  /// issue | pull | review_request | mention | commit | release | workflow_run | repo_transfer
+  kind      String
+  title     String   @default("")  // @mysql:Text
+  /// unread | read | pinned
+  status    String   @default("unread")
+  /// User who triggered it
+  actorId   String?
+  url       String   @default("")  // @mysql:Text
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status, updatedAt])
+  @@map("notifications")
+}
+
+/// Public activity feed (user profile / repository home / dashboard feed)
+model Activity {
+  id        String   @id @default(cuid())
+  actorId   String?
+  repoId    String?
+  /// create_repo | push | create_issue | close_issue | create_pull | merge_pull |
+  /// comment | star | fork | create_release | create_branch | create_tag | wiki_edit
+  kind      String
+  refName   String   @default("")  // @mysql:VarChar(255)
+  /// Additional data needed for display, as JSON
+  payloadJson String @default("{}")  // @mysql:Text
+  isPrivate Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  actor User?       @relation("ActivityActor", fields: [actorId], references: [id], onDelete: SetNull)
+  repo  Repository? @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@index([actorId, createdAt])
+  @@index([repoId, createdAt])
+  @@map("activities")
+}
+
+/// Daily aggregation for the contribution heatmap (avoids scanning git log in real time)
+model ContributionDay {
+  id       String   @id @default(cuid())
+  userId   String
+  /// YYYY-MM-DD (UTC)
+  day      String
+  commits  Int      @default(0)
+  issues   Int      @default(0)
+  pulls    Int      @default(0)
+  reviews  Int      @default(0)
+  total    Int      @default(0)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, day])
+  @@index([day])
+  @@map("contribution_days")
+}
+
+/// Security audit log
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  actorName String   @default("")
+  /// user.login | user.login_failed | user.2fa_enabled | token.create |
+  /// repo.create | repo.delete | repo.transfer | repo.visibility_change |
+  /// branch.protection_update | pr.merge | org.member_add | admin.settings_update | ...
+  action    String
+  /// user | repo | org | token | key | webhook | release | package | system
+  targetType String  @default("system")
+  targetId   String  @default("")
+  targetName String  @default("")  // @mysql:VarChar(255)
+  /// success | failure
+  result     String  @default("success")
+  ip         String  @default("")
+  userAgent  String  @default("")  // @mysql:Text
+  /// Change details JSON (sensitive values redacted)
+  detailJson String  @default("{}")  // @mysql:Text
+  createdAt  DateTime @default(now())
+
+  actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+  @@index([targetType, targetId])
+  @@map("audit_logs")
+}
+
+/// Code search index (enhanced with SQLite FTS5 / Postgres tsvector via raw SQL in migrations)
+model CodeIndexEntry {
+  id        String   @id @default(cuid())
+  repoId    String
+  ref       String   @default("")  // @mysql:VarChar(255)
+  filePath  String  // @mysql:Text
+  /// sha1(ref + "\0" + filePath), used for the unique index (avoids MySQL index length limits)
+  pathHash  String   @default("")
+  language  String   @default("")
+  /// Truncated searchable content
+  content   String   @default("")  // @mysql:MediumText
+  blobSha   String   @default("")
+  size      BigInt   @default(0)
+  updatedAt DateTime @updatedAt
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([repoId, pathHash])
+  @@index([repoId, language])
+  @@map("code_index_entries")
+}
+
+/// Long-running repository task (migration / mirror / fork / archive export / bulk indexing)
+model RepoTask {
+  id        String    @id @default(cuid())
+  repoId    String
+  /// migrate | mirror_sync | fork | gc | index | transfer | archive_download
+  kind      String
+  /// pending | running | success | failed | cancelled
+  status    String    @default("pending")
+  progress  Int       @default(0)
+  message   String    @default("")  // @mysql:Text
+  payloadJson String  @default("{}")  // @mysql:Text
+  startedAt DateTime?
+  finishedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  repo Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([repoId])
+  @@map("repo_tasks")
+}
+
+/// System-wide key-value setting (non-startup options editable live in the admin panel)
+model SystemSetting {
+  key       String   @id
+  valueJson String  // @mysql:MediumText
+  updatedAt DateTime @updatedAt
+
+  @@map("system_settings")
+}
+
+/// One-time token: email verification / password reset / temporary LFS authorization / organization invite
+model OneTimeToken {
+  id        String    @id @default(cuid())
+  /// email_verify | password_reset | org_invite | lfs_access | runner_register
+  purpose   String
+  tokenHash String    @unique
+  userId    String?
+  /// Associated object (repoId / orgId)
+  subjectId String?
+  payloadJson String  @default("{}")  // @mysql:Text
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([purpose, expiresAt])
+  @@map("one_time_tokens")
+}

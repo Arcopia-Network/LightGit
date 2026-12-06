@@ -1,0 +1,30 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+
+allowBuilds:
+  '@prisma/client': true
+  '@prisma/engines': true
+  prisma: true
+  esbuild: true
+  argon2: true
+  ssh2: false
+  cpu-features: false
+  sharp: true
+  unrs-resolver: true
+  '@tailwindcss/oxide': true
+  bcrypt: true
+  '@parcel/watcher': true
+  '@swc/core': true
+
+onlyBuiltDependencies:
+  - '@prisma/client'
+  - '@prisma/engines'
+  - prisma
+  - esbuild
+  - argon2
+  - sharp
+  - unrs-resolver
+  - '@tailwindcss/oxide'
+  - '@parcel/watcher'
+  - '@swc/core'

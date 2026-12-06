@@ -1,0 +1,18 @@
+# Build context hygiene: keep the image build small and deterministic
+**/node_modules
+**/.next
+**/.turbo
+**/dist
+**/generated
+.git
+.gitignore
+data
+*.log
+docs
+scripts/e2e
+apps/web/e2e
+apps/web/.next
+config.toml
+.env
+.env.*
+coverage

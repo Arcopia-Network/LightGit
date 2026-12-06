@@ -1,0 +1,141 @@
+# LightGit in Docker.
+#
+#   docker compose up -d                      # SQLite in a named volume
+#   docker compose --profile postgres up -d   # PostgreSQL 16
+#   docker compose --profile mysql up -d      # MySQL 8
+#   docker compose --profile runner up -d     # Actions runner (needs a token)
+#
+# Open http://localhost:3000/setup for the first-run wizard.
+# Git over SSH is published on port 2222.
+
+name: lightgit
+
+x-lightgit-env: &lightgit-env
+  LIGHTGIT__SERVER__BASE_URL: ${LIGHTGIT_BASE_URL:-http://localhost:3000}
+  LIGHTGIT__SERVER__INTERNAL_URL: http://api:3000
+  LIGHTGIT__SERVER__WEB_UPSTREAM: http://web:3001
+  LIGHTGIT__SSH__PUBLIC_PORT: ${LIGHTGIT_SSH_PORT:-2222}
+  LIGHTGIT__SSH__DOMAIN: ${LIGHTGIT_SSH_DOMAIN:-localhost}
+  LIGHTGIT__LOG__LEVEL: ${LIGHTGIT_LOG_LEVEL:-info}
+  LIGHTGIT__LOG__FORMAT: json
+  # Optional: pin the setup token instead of reading it from the log
+  LIGHTGIT__ADMIN__SETUP_TOKEN: ${LIGHTGIT_SETUP_TOKEN:-}
+
+services:
+  api:
+    build:
+      context: .
+      target: api
+    image: lightgit/api:latest
+    restart: unless-stopped
+    environment:
+      <<: *lightgit-env
+      # Hostnames that webhooks may target even when they resolve to a private
+      # address (useful for local receivers during evaluation).
+      LIGHTGIT__WEBHOOK__ALLOWED_HOSTS: ${LIGHTGIT_WEBHOOK_ALLOWED_HOSTS:-}
+    # Lets the container reach a receiver running on the host
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${LIGHTGIT_HTTP_PORT:-3000}:3000"
+      - "${LIGHTGIT_SSH_PORT:-2222}:2222"
+    volumes:
+      - lightgit-data:/data
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/healthz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  web:
+    build:
+      context: .
+      target: web
+    image: lightgit/web:latest
+    restart: unless-stopped
+    environment:
+      LIGHTGIT_API_INTERNAL_URL: http://api:3000
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/favicon.svg').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: lightgit
+      POSTGRES_USER: lightgit
+      POSTGRES_PASSWORD: ${LIGHTGIT_DB_PASSWORD:-lightgit}
+    volumes:
+      - lightgit-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lightgit -d lightgit"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  mysql:
+    image: mysql:8
+    profiles: ["mysql"]
+    restart: unless-stopped
+    # Single-node sidecar: no binary log and relaxed flush settings keep the
+    # first-run schema creation (149 DDL statements with foreign keys) fast on
+    # copy-on-write filesystems. Use a managed server for production.
+    command:
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_bin"
+      - "--skip-log-bin"
+      - "--innodb-flush-log-at-trx-commit=2"
+      - "--innodb-doublewrite=0"
+    environment:
+      MYSQL_DATABASE: lightgit
+      MYSQL_USER: lightgit
+      MYSQL_PASSWORD: ${LIGHTGIT_DB_PASSWORD:-lightgit}
+      MYSQL_ROOT_PASSWORD: ${LIGHTGIT_DB_ROOT_PASSWORD:-rootpw}
+    volumes:
+      - lightgit-mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ulightgit", "-p${LIGHTGIT_DB_PASSWORD:-lightgit}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  runner:
+    build:
+      context: .
+      target: runner
+    image: lightgit/runner:latest
+    profiles: ["runner"]
+    restart: unless-stopped
+    environment:
+      LIGHTGIT_RUNNER_URL: ${LIGHTGIT_RUNNER_URL:-http://api:3000}
+      # Single-use token from Settings > Actions > Runners (or site administration).
+      # The entrypoint explains how to obtain one when it is empty.
+      LIGHTGIT_RUNNER_REGISTRATION_TOKEN: ${LIGHTGIT_RUNNER_TOKEN:-}
+      LIGHTGIT_RUNNER_NAME: ${LIGHTGIT_RUNNER_NAME:-docker-runner}
+      LIGHTGIT_RUNNER_LABELS: ${LIGHTGIT_RUNNER_LABELS:-self-hosted,linux,docker}
+      LIGHTGIT_RUNNER_EXECUTOR: ${LIGHTGIT_RUNNER_EXECUTOR:-docker}
+      LIGHTGIT_RUNNER_WORKDIR: /runner-work
+    volumes:
+      # The docker executor starts job containers on the host daemon
+      - /var/run/docker.sock:/var/run/docker.sock
+      - lightgit-runner-work:/runner-work
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  lightgit-data:
+  lightgit-postgres:
+  lightgit-mysql:
+  lightgit-runner-work:

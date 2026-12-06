@@ -1,0 +1,483 @@
+#=============================================================================#
+#  LightGit configuration                                                     #
+#                                                                             #
+#  Usage:                                                                     #
+#    cp config.example.toml config.toml   then edit as needed.                #
+#    Every key is optional; omitted keys use the defaults shown here.         #
+#    A fresh install needs NO config at all: start the server and open        #
+#    {base_url}/setup to pick a database and create the admin account.        #
+#                                                                             #
+#  Environment overrides (containers):                                        #
+#    Format   LIGHTGIT__<SECTION>__<KEY>     (double underscore between levels)#
+#    Examples LIGHTGIT__SERVER__PORT=8080                                     #
+#             LIGHTGIT__SERVER__BASE_URL=https://git.example.com              #
+#             LIGHTGIT__DATABASE__TYPE=postgres                               #
+#             LIGHTGIT__DATABASE__HOST=db                                     #
+#             LIGHTGIT__SECURITY__JWT_SECRET=<32+ random chars>               #
+#    Arrays   comma separated: LIGHTGIT__WEBHOOK__ALLOWED_HOSTS=a.com,b.com   #
+#    Aliases  DATABASE_URL, PORT, LIGHTGIT_BASE_URL, LIGHTGIT_SECRET          #
+#                                                                             #
+#  The whole file is validated strictly at startup; unknown keys or invalid   #
+#  values print field-level errors and abort.                                 #
+#  Sizes accept B/KB/MB/GB/TB, durations accept ms/s/m/h/d/w (e.g. "1h30m").  #
+#=============================================================================#
+
+#-----------------------------------------------------------------------------#
+# [server] HTTP server and site
+#-----------------------------------------------------------------------------#
+[server]
+# Site name shown in page titles and emails (can be changed later in /setup and the admin panel)
+app_name = "LightGit"
+# Public root URL (scheme + host + port); used for clone URLs, webhooks and emails
+base_url = "http://localhost:3000"
+# Single entry point (Fastify: REST API + Git Smart HTTP + LFS + reverse proxy to the web UI)
+host = "0.0.0.0"
+port = 3000
+# Internal upstream of the Next.js frontend (non-API, non-git requests are proxied here)
+web_upstream = "http://127.0.0.1:3001"
+# Forward non-API requests to web_upstream (disable when a separate reverse proxy routes the frontend)
+proxy_web = true
+# Internal URL used by bare-repository hooks to call back into the API
+internal_url = "http://127.0.0.1:3000"
+# Trust X-Forwarded-* headers when running behind a reverse proxy (real client IP)
+trust_proxy = true
+# Allowed CORS origins; empty = same origin as base_url only
+cors_origins = []
+# Max request body size (file editor, attachments and LFS have their own limits)
+max_body_size = "32MB"
+# Grace period for in-flight requests on shutdown
+shutdown_timeout = "15s"
+
+#-----------------------------------------------------------------------------#
+# [ssh] Built-in SSH server (ssh2, independent of the host's OpenSSH)
+#-----------------------------------------------------------------------------#
+[ssh]
+enabled = true
+# Listen address/port (2222 inside containers, map to 22 outside if you like)
+host = "0.0.0.0"
+port = 2222
+# Clone URL shown to users: ssh://<user>@<domain>:<public_port>/owner/repo.git
+domain = "localhost"
+public_port = 2222
+user = "git"
+# Host key directory; ed25519 + rsa keys are generated on first start
+host_key_dir = "data/ssh"
+host_key_types = ["ed25519", "rsa"]
+# Accepted client public key algorithms (weak algorithms such as DSA are rejected)
+accepted_key_types = ["ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-256", "rsa-sha2-512"]
+# Minimum RSA key size
+min_rsa_bits = 2048
+# Per-connection idle / authentication timeouts
+idle_timeout = "60s"
+auth_timeout = "20s"
+# Concurrent connections per client IP
+max_connections_per_ip = 16
+# Optional login banner
+banner = ""
+
+#-----------------------------------------------------------------------------#
+# [database] sqlite / postgres / mysql  (PostgreSQL 12+, MySQL 8.0.13+, MariaDB 10.5+)
+#
+#  * Leave this section out on first start: open {base_url}/setup, choose the
+#    database type and enter the connection details. The wizard tests the
+#    connection, creates the database if needed, creates all tables and writes
+#    this section back to config.toml.
+#  * Containers can preset it with environment variables (the setup wizard then
+#    skips the database step):
+#      LIGHTGIT__DATABASE__TYPE=postgres  LIGHTGIT__DATABASE__HOST=db ...
+#    or a single connection string:  DATABASE_URL=mysql://user:pass@db:3306/lightgit
+#
+#  Use either `url` (full connection string, highest priority) or the discrete
+#  host / port / name / user / password fields.
+#-----------------------------------------------------------------------------#
+# [database]
+# type = "sqlite"                 # "sqlite" | "postgres" | "mysql"
+#
+# # --- sqlite ---
+# path = "data/lightgit.db"       # relative to the project root
+# sqlite_wal = true               # WAL journal for better read/write concurrency
+# sqlite_busy_timeout = "5s"
+#
+# # --- postgres / mysql ---
+# host = "127.0.0.1"
+# port = 5432                     # defaults: postgres 5432 / mysql 3306
+# name = "lightgit"               # created automatically if missing (needs CREATE privilege)
+# user = "lightgit"
+# password = ""
+# ssl_mode = "disable"            # "disable" | "prefer" | "require" | "verify-full"
+# schema = "public"               # postgres only
+#
+# # --- common ---
+# url = ""                        # file: / postgresql:// / mysql:// ; overrides the fields above
+# pool_size = 10                  # connection pool size (postgres / mysql)
+# connect_timeout = "10s"
+# auto_migrate = true             # sync the table structure on startup
+# log_queries = false             # log every SQL statement (development only)
+
+#-----------------------------------------------------------------------------#
+# [storage] Data and repository storage
+#-----------------------------------------------------------------------------#
+[storage]
+# Root of all persistent data (mount this as a volume in containers)
+data_dir = "data"
+# Bare repositories: <repo_root>/<owner_lower>/<repo_lower>.git
+repo_root = "data/repos"
+# Wiki bare repositories: <wiki_root>/<owner>/<repo>.wiki.git
+wiki_root = "data/wikis"
+# Release and issue attachments
+attachment_dir = "data/attachments"
+# Package registry (generic / npm / ...)
+package_dir = "data/packages"
+# User avatars and organization logos
+avatar_dir = "data/avatars"
+# Scratch space (PR merges, migrations, archive downloads)
+temp_dir = "data/tmp"
+# Storage driver: "local" | "s3" (s3 is reserved for a future release)
+driver = "local"
+# Max single upload (release / issue attachments)
+max_attachment_size = "256MB"
+# Max file size editable in the web editor
+max_editable_file_size = "1MB"
+# Max blob size rendered in the code viewer (larger files are download-only)
+max_blob_preview_size = "8MB"
+# Per-repository quota, 0 = unlimited
+repo_quota = "0"
+# Per-user total quota, 0 = unlimited
+user_quota = "0"
+
+[storage.s3]
+# Used when driver = "s3"
+endpoint = ""
+region = "us-east-1"
+bucket = ""
+access_key = ""
+secret_key = ""
+force_path_style = true
+
+#-----------------------------------------------------------------------------#
+# [git] Git binary and protocol behaviour
+#-----------------------------------------------------------------------------#
+[git]
+# Path to the git executable
+bin_path = "git"
+# Timeout for a single git subprocess
+timeout = "180s"
+# Max size of a single push (0 = unlimited)
+max_push_size = "2GB"
+# Default branch for new repositories
+default_branch = "main"
+# Directory with .gitignore / LICENSE templates (empty = built-in templates)
+template_dir = ""
+# Run `git gc --auto` asynchronously after pushes
+auto_gc = true
+gc_interval = "24h"
+# Diff limits to protect memory on huge diffs
+max_diff_files = 300
+max_diff_lines = 20000
+max_diff_line_chars = 2000
+# Code search index
+enable_code_index = true
+
+#-----------------------------------------------------------------------------#
+# [lfs] Git LFS
+#-----------------------------------------------------------------------------#
+[lfs]
+enabled = true
+# Object directory (sharded by the first two oid byte pairs)
+path = "data/lfs"
+# Max single object size
+max_file_size = "4GB"
+# Lifetime of temporary LFS upload/download authorization tokens
+token_ttl = "15m"
+# Cleanup interval for orphaned objects
+gc_interval = "72h"
+
+#-----------------------------------------------------------------------------#
+# [security] Authentication, sessions and protection
+#-----------------------------------------------------------------------------#
+[security]
+# Master secret for session/token signing and encryption of stored secrets
+# (at least 32 characters, e.g. `openssl rand -hex 32`).
+# Empty: generated on first start and stored in <data_dir>/secret.key
+# (back it up together with the data volume!)
+# jwt_secret = ""
+access_token_ttl = "15m"
+refresh_token_ttl = "30d"
+# Session cookie
+cookie_name = "lightgit_session"
+cookie_secure = false          # set to true when served over HTTPS
+cookie_same_site = "lax"       # "lax" | "strict" | "none"
+cookie_domain = ""
+# Password hashing (argon2id)
+password_hash = "argon2id"
+password_min_length = 8
+password_require_mixed = false
+argon2_memory_cost = 19456     # KiB
+argon2_time_cost = 2
+argon2_parallelism = 1
+# Registration (initial values; can be changed in /setup and the admin panel)
+allow_registration = true
+require_email_verification = false
+# Only allow these email domains to register (empty = any)
+allowed_email_domains = []
+blocked_email_domains = []
+# Extra reserved user/org names (built-ins already include api, admin, login, ...)
+reserved_usernames = []
+
+[security.two_factor]
+enabled = true
+# Require every user to enable 2FA
+enforce = false
+issuer = "LightGit"
+# TOTP period and allowed clock drift (in periods)
+period = "30s"
+skew = 1
+# Number of one-time recovery codes
+recovery_code_count = 10
+
+[security.rate_limit]
+enabled = true
+# Global API limit
+global_max = 1200
+global_window = "1m"
+# Login endpoint
+login_max = 8
+login_window = "5m"
+# Lock the account after N consecutive failures
+lockout_threshold = 10
+lockout_duration = "15m"
+# Git over HTTP / SSH
+git_max = 300
+git_window = "1m"
+# Registration endpoint
+signup_max = 5
+signup_window = "1h"
+
+[security.tokens]
+# Personal access tokens. Default lifetime, 0 = never expires
+default_ttl = "0"
+max_ttl = "365d"
+# Token prefix (helps secret scanners recognise leaked tokens)
+prefix = "lgp"
+max_per_user = 50
+# Allow account passwords for git over HTTP (strongly discouraged; PATs only by default)
+allow_password_over_http = false
+
+[security.gpg]
+enabled = true
+# Show an "Unverified" badge on unsigned commits
+show_unverified = true
+# Platform key used to sign commits made in the web UI (empty = unsigned)
+default_signing_key = ""
+
+[security.audit]
+enabled = true
+retention = "365d"
+# Also record read-only actions (much higher write volume)
+log_read_actions = false
+
+#-----------------------------------------------------------------------------#
+# [repository] Repository defaults
+#-----------------------------------------------------------------------------#
+[repository]
+# Default visibility for new repositories: "public" | "private"
+default_visibility = "public"
+# Allow regular users to create public repositories
+allow_public_repos = true
+# Max repositories per user, 0 = unlimited
+max_repos_per_user = 0
+# Units enabled on new repositories
+default_units = ["code", "issues", "pulls", "releases", "wiki", "actions", "packages", "projects"]
+allow_fork = true
+allow_mirror = true
+allow_template = true
+# Default mirror sync interval
+mirror_default_interval = "8h"
+# Schemes allowed for mirror / migration sources
+mirror_allowed_schemes = ["http", "https", "git", "ssh"]
+# Merge styles allowed for pull requests
+allowed_merge_styles = ["merge", "squash", "rebase"]
+default_merge_style = "merge"
+# Require typing the full repository name to confirm deletion (UI)
+require_name_confirm_on_delete = true
+# Keep deleted repositories for this long before purging, 0 = delete immediately
+trash_retention = "0"
+
+#-----------------------------------------------------------------------------#
+# [webhook] Webhook delivery
+#-----------------------------------------------------------------------------#
+[webhook]
+enabled = true
+# Delivery workers and queue capacity
+concurrency = 8
+queue_size = 10000
+# Per-request timeout
+timeout = "15s"
+# Retries with exponential backoff
+max_retries = 5
+retry_backoff = "30s"
+# Delivery history kept per hook
+history_limit = 50
+# Header names
+signature_header = "X-LightGit-Signature-256"
+event_header = "X-LightGit-Event"
+delivery_header = "X-LightGit-Delivery"
+# SSRF protection for every outbound request (webhooks AND repository migration / mirrors):
+# block private, loopback and link-local targets unless listed in allowed_hosts
+# (hostnames, "*.example.com" wildcards or IPv4 CIDRs such as "10.0.0.0/8")
+block_private_address = true
+allowed_hosts = []
+blocked_hosts = []
+allowed_schemes = ["http", "https"]
+# Accept self-signed certificates (internal services)
+skip_tls_verify = false
+
+#-----------------------------------------------------------------------------#
+# [actions] CI/CD pipelines
+#-----------------------------------------------------------------------------#
+[actions]
+enabled = true
+# Directories searched for workflow files (in order)
+workflow_dirs = [".workflows", ".lightgit/workflows", ".github/workflows"]
+# Runner registration token (empty = generated in the admin panel)
+runner_registration_token = ""
+# A runner is considered offline after this long without a heartbeat
+runner_heartbeat_timeout = "90s"
+# Max run time of a single job
+job_timeout = "60m"
+# Concurrent jobs per repository
+max_concurrent_jobs_per_repo = 4
+# Job logs
+log_dir = "data/actions/logs"
+max_log_size = "64MB"
+log_retention = "30d"
+# Build artifacts
+artifact_dir = "data/actions/artifacts"
+max_artifact_size = "1GB"
+artifact_retention = "30d"
+# Default executor: "shell" | "docker"
+default_executor = "shell"
+# Docker executor
+default_image = "node:22-bookworm-slim"
+docker_host = "unix:///var/run/docker.sock"
+docker_network = "bridge"
+# Run workflows for pull requests from forks (security risk)
+allow_fork_pr_run = false
+max_secrets_per_repo = 100
+
+#-----------------------------------------------------------------------------#
+# [packages] Package registry
+#-----------------------------------------------------------------------------#
+[packages]
+enabled = true
+# Enabled registries: generic | npm | (reserved: docker / pypi / maven)
+enabled_types = ["generic", "npm"]
+max_file_size = "1GB"
+# Total quota per user/org, 0 = unlimited
+quota = "0"
+# Allow re-publishing an existing version
+allow_overwrite = false
+# Keep only the latest N versions, 0 = keep all
+keep_versions = 0
+
+#-----------------------------------------------------------------------------#
+# [mailer] Email (optional; verification and notification emails are skipped when disabled)
+#-----------------------------------------------------------------------------#
+[mailer]
+enabled = false
+host = "smtp.example.com"
+port = 587
+secure = false
+username = ""
+password = ""
+from_name = "LightGit"
+from_address = "no-reply@example.com"
+timeout = "20s"
+
+#-----------------------------------------------------------------------------#
+# [ui] Frontend
+#-----------------------------------------------------------------------------#
+[ui]
+# Default theme: "system" | "light" | "dark"
+default_theme = "system"
+# Primary color (HeroUI)
+primary_color = "#6366f1"
+# Code highlighting themes (Shiki)
+code_theme_light = "github-light"
+code_theme_dark = "github-dark-dimmed"
+page_size = 30
+max_page_size = 100
+# Page transitions and micro-interactions (Framer Motion)
+enable_animations = true
+# Time range of the contribution graph
+contribution_window = "365d"
+# Optional custom footer HTML
+custom_footer = ""
+
+#-----------------------------------------------------------------------------#
+# [log] Logging
+#-----------------------------------------------------------------------------#
+[log]
+# "trace" | "debug" | "info" | "warn" | "error" | "fatal"
+level = "info"
+# Console format: "pretty" (human readable, colored) | "json" (one JSON object per line)
+# "auto" = pretty when stdout is a TTY and NODE_ENV != production, json otherwise
+format = "auto"
+# Also write logs to a file (always JSON). Relative paths are resolved from the
+# project root, e.g. "data/log/lightgit.log". Empty = console only.
+file = ""
+# Rotation for the log file: rotate at this size and/or daily, keep N old files
+rotate_max_size = "64MB"
+rotate_frequency = "daily"        # "daily" | "hourly" | "none"
+rotate_max_files = 7
+# Access log for every HTTP request (method, url, status, duration, user, ip)
+log_requests = true
+# Skip noisy requests in the access log (static assets, health checks)
+access_log_skip = ["/_next/", "/favicon", "/api/v1/healthz"]
+# Requests slower than this are logged at "warn" level
+slow_request_threshold = "2s"
+# Log every git subprocess (command, duration, exit code) at "debug" level
+log_git_commands = false
+
+#-----------------------------------------------------------------------------#
+# [admin] Administration
+#-----------------------------------------------------------------------------#
+[admin]
+# First-run setup. No administrator is created automatically: after the first
+# start open {base_url}/setup and create it yourself.
+# The wizard requires a one-time setup token so nobody else can claim the instance:
+#   - empty: a random token is generated and printed to the log on every start
+#            until setup is completed
+#   - set:   handy for containers, e.g. LIGHTGIT__ADMIN__SETUP_TOKEN=<random>
+#            (at least 16 characters)
+# /setup is closed permanently once setup is completed.
+setup_token = ""
+# Site-wide notice (Markdown)
+site_notice = ""
+# Prevent regular users from creating organizations
+disable_org_creation = false
+# Maintenance mode: only administrators can use the site
+maintenance_mode = false
+# Expose Prometheus metrics at /metrics
+enable_metrics = false
+metrics_token = ""
+
+#-----------------------------------------------------------------------------#
+# [cron] Background jobs (5-field cron expressions)
+#-----------------------------------------------------------------------------#
+[cron]
+enabled = true
+# Mirror synchronisation
+mirror_sync = "*/30 * * * *"
+# Expired tokens / sessions cleanup
+cleanup_tokens = "0 3 * * *"
+# Audit log and webhook delivery history cleanup
+cleanup_audit = "0 4 * * *"
+# Repository gc and orphaned LFS objects
+repo_gc = "0 5 * * 0"
+# Storage usage statistics
+stats_refresh = "0 * * * *"
+# Code search index reconciliation (repositories whose index is behind)
+code_index = "*/15 * * * *"
+# Orphaned package blobs and temporary upload files
+package_cleanup = "30 3 * * *"
